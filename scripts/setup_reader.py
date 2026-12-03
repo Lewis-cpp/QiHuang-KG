@@ -7,6 +7,9 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 from import_core import ROOT, require
 from import_vastbase import CONNECT_KEYS, config_path, connection
 

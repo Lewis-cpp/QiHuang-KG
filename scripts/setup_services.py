@@ -4,7 +4,11 @@ import argparse
 import json
 import secrets
 import sys
+from pathlib import Path
 
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 from setup_postgres import ROOT, config_dir, main as setup_postgres, private_write
 
 

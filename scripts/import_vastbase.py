@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import sys
@@ -14,6 +15,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 from import_core import ROOT, TABLES, canonical, digest, require, write_json
 from prepare_data import DDL, check_quality, table_hash, validate
 
@@ -79,6 +83,49 @@ def identify(db, engine="vastbase"):
     return dict(engine=engine, version=version, compatibility=compatibility, encoding=encoding)
 
 
+def set_lock_timeout(cursor):
+    """Cap view-replacement lock waits to 2 s across PostgreSQL (lock_timeout) and Vastbase/openGauss (lockwait_timeout)."""
+    import psycopg2
+    for name, statement in (
+            ("lock_timeout", "SET LOCAL lock_timeout = '2s'"),
+            ("lockwait_timeout", "SET LOCAL lockwait_timeout = 2000")):
+        cursor.execute("SAVEPOINT lock_wait_cfg")
+        try:
+            cursor.execute(statement)
+        except psycopg2.Error:
+            cursor.execute("ROLLBACK TO SAVEPOINT lock_wait_cfg")
+        else:
+            cursor.execute("RELEASE SAVEPOINT lock_wait_cfg")
+            return name
+    raise ValueError("Database supports neither lock_timeout nor lockwait_timeout")
+
+
+def varchar_limits(ddl_text=None):
+    text = ddl_text if ddl_text is not None else DDL.read_text()
+    limits = {}
+    for match in re.finditer(r"CREATE\s+TABLE\s+([a-z_][a-z0-9_]*)\s*\((.*?)\);", text, re.DOTALL | re.IGNORECASE):
+        table, body = match.group(1), match.group(2)
+        cols = [(m.group(1), int(m.group(2)))
+                for m in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s+VARCHAR\((\d+)\)", body, re.MULTILINE | re.IGNORECASE)]
+        if cols:
+            limits[table] = cols
+    return limits
+
+
+def check_varchar_limits(stage, ddl_text=None):
+    """SQLite treats VARCHAR(N) as unbounded TEXT; enforce target column lengths before COPY."""
+    for table, cols in varchar_limits(ddl_text).items():
+        require(re.fullmatch(r"[a-z_][a-z0-9_]*", table), f"Invalid DDL table name: {table}")
+        exprs = []
+        for col, _ in cols:
+            require(re.fullmatch(r"[a-z_][a-z0-9_]*", col), f"Invalid DDL column name: {table}.{col}")
+            exprs.append(f'max(length("{col}"))')
+        actuals = stage.execute(f'SELECT {", ".join(exprs)} FROM "{table}"').fetchone()
+        for (col, limit), actual in zip(cols, actuals):
+            require(actual is None or actual <= limit,
+                    f"Column exceeds VARCHAR({limit}): {table}.{col} (max length {actual})")
+
+
 def probe(db):
     """All probe objects and writes are rolled back, including DDL."""
     from psycopg2 import IntegrityError, sql
@@ -87,6 +134,8 @@ def probe(db):
         with db.cursor() as c:
             c.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
             c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(name)))
+            c.execute("SET LOCAL statement_timeout = '3000ms'")
+            lock_parameter = set_lock_timeout(c)
             c.execute(DDL.read_text())
             c.execute(VIEWS.read_text())
             c.execute("CREATE TABLE probe_parent (id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
@@ -97,6 +146,9 @@ def probe(db):
             c.execute("SELECT label,payload FROM probe_parent WHERE id=%s", (0,))
             require(c.fetchone() == (label, payload), "Unicode/parameter/text roundtrip failed")
             copy_rows(c, "probe_parent", ((i, f"药物{i}", payload) for i in range(1, 101)))
+            c.execute('SELECT label FROM probe_parent WHERE id IN (0, 1, 2, 10) ORDER BY label COLLATE "C"')
+            ordered = [r[0] for r in c.fetchall()]
+            require(ordered == sorted(ordered), 'COLLATE "C" code-point ordering failed')
             c.execute("INSERT INTO probe_child VALUES (1,0)")
             for statement, params in (
                     ("INSERT INTO probe_parent VALUES (%s,%s,%s)", (0, "duplicate", payload)),
@@ -125,8 +177,10 @@ def probe(db):
             c.execute("SELECT count(*) FROM pg_namespace WHERE nspname=%s", (name,))
             require(c.fetchone()[0] == 0, "DDL rollback failed")
         db.rollback()
-        return dict(status="passed", checks=["target_ddl", "business_views", "unicode", "parameters", "text_json", "copy_batch",
-                    "unique", "foreign_key", "savepoint_rollback", "ddl_rollback", "pagination", "index_plan"], plan=plan)
+        return dict(status="passed", lock_parameter=lock_parameter,
+                    checks=["target_ddl", "business_views", "statement_timeout", "lock_timeout", "c_collation",
+                            "unicode", "parameters", "text_json", "copy_batch", "unique", "foreign_key",
+                            "savepoint_rollback", "ddl_rollback", "pagination", "index_plan"], plan=plan)
     finally:
         db.rollback()
 
@@ -185,6 +239,7 @@ def import_release(db, release):
     schema = "qihuang_" + manifest["build_id"][:24]
     with closing(sqlite3.connect((release / "kg.sqlite").as_uri() + "?mode=ro", uri=True)) as stage:
         validate(stage, manifest)
+        check_varchar_limits(stage)
         try:
             with db.cursor() as c:
                 c.execute("SELECT count(*) FROM pg_namespace WHERE nspname=%s", (schema,))
@@ -202,7 +257,7 @@ def import_release(db, release):
                 # Views are replaceable, so a reused release also gets the current ones. Replacing a view locks out
                 # its readers until commit and a reused release may be live: do it last so the lock covers only the
                 # view check, and give up before readers queued behind it reach their 3 s statement timeout.
-                c.execute("SET LOCAL lock_timeout = '2s'")
+                set_lock_timeout(c)
                 c.execute(VIEWS.read_text())
                 result["views"] = verify_views(c, manifest)
             db.commit()
