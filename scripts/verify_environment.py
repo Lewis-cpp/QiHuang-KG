@@ -10,15 +10,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
 from backend import model_client, services
 from import_core import canonical, require, write_json
-from import_vastbase import connection, identify, probe
+from import_vastbase import config_path, connection, identify, probe
 
 
 def check_postgres():
     engine = services.application()["database_engine"]
-    with closing(connection(ROOT / f"config/{engine}.json", engine)) as db:
+    with closing(connection(config_path(f"{engine}.json"), engine)) as db:
         identity = identify(db, engine)
         checks = probe(db)
     return dict(status="passed", **identity, probe=checks, data=services.stats())

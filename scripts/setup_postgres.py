@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 READER = "qihuang_reader"
 
 
+def config_dir(root=None):
+    return Path(os.environ.get("QIHUANG_CONFIG_DIR") or ((root or ROOT) / "config"))
+
+
 def private_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -17,7 +21,7 @@ def private_write(path, text):
 
 
 def main():
-    config = ROOT / "config/postgresql.json"
+    config = config_dir() / "postgresql.json"
     password_file = ROOT / "var/postgres-password"
     settings = dict(host="127.0.0.1", port=15432, dbname="qihuang", user="qihuang_import",
                     connect_timeout=10, sslmode="disable")
@@ -46,7 +50,7 @@ def main():
 
 def reader_config(settings):
     """The application connects as a separate role; scripts/setup_reader.py creates it in the database."""
-    path = ROOT / "config/postgresql_reader.json"
+    path = config_dir() / "postgresql_reader.json"
     expected = dict(host=settings["host"], port=settings["port"], dbname=settings["dbname"], user=READER)
     if path.exists():
         existing = json.loads(path.read_text())

@@ -2,24 +2,24 @@
 
 import argparse
 import json
-import os
 import re
 import sys
 from contextlib import closing
 from pathlib import Path
 
 from import_core import ROOT, require
-from import_vastbase import connection
+from import_vastbase import CONNECT_KEYS, config_path, connection
 
 WRITE_PRIVILEGES = "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
-CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout", "sslmode", "sslrootcert",
-                "sslcert", "sslkey")
 
 
 def reader_settings(path, admin):
     require(path.is_file(), f"Missing reader config: {path.name}")
     reader = json.loads(path.read_text())
-    require(isinstance(reader, dict) and re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", str(reader.get("user", ""))),
+    require(isinstance(reader, dict) and {"host", "port", "dbname", "user"} <= reader.keys(),
+            "Reader config requires host, port, dbname, user")
+    require(not reader.keys() - set(CONNECT_KEYS), "Unknown reader config keys")
+    require(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", str(reader.get("user", ""))),
             "Reader config requires a lowercase role name")
     require(isinstance(reader.get("password"), str) and reader["password"].strip() and
             reader["password"] != "REPLACE_IN_PRIVATE_CONFIG", "Reader config requires a password")
@@ -133,7 +133,8 @@ def verify_as_reader(reader, admin_user, schemas):
                        sql.SQL("INSERT INTO {0}.dataset SELECT * FROM {0}.dataset WHERE false").format(target),
                        sql.SQL("UPDATE {}.entity SET label=label WHERE false").format(target),
                        sql.SQL("DELETE FROM {}.evidence WHERE false").format(target)]
-    db = psycopg2.connect(**{k: v for k, v in reader.items() if k in CONNECT_KEYS})
+    require(not reader.keys() - set(CONNECT_KEYS), "Unknown reader config keys")
+    db = psycopg2.connect(**reader)
     try:
         with db.cursor() as c:
             c.execute("SHOW default_transaction_read_only")
@@ -173,12 +174,10 @@ def main():
     parser.add_argument("--engine", choices=("vastbase", "postgresql"), default="postgresql")
     parser.add_argument("--schema", action="append", help="Release schema; default: config/app.json. Repeatable")
     args = parser.parse_args()
-    # QIHUANG_CONFIG_DIR redirects every read (services.config does the same); unset means the repo config/.
-    config_dir = Path(os.environ.get("QIHUANG_CONFIG_DIR", ROOT / "config"))
-    admin_path = config_dir / f"{args.engine}.json"
+    admin_path = config_path(f"{args.engine}.json")
     admin = json.loads(admin_path.read_text()) if admin_path.is_file() else {}
-    reader = reader_settings(config_dir / f"{args.engine}_reader.json", admin)
-    schemas = args.schema or [json.loads((config_dir / "app.json").read_text())["schema"]]
+    reader = reader_settings(config_path(f"{args.engine}_reader.json"), admin)
+    schemas = args.schema or [json.loads(config_path("app.json").read_text())["schema"]]
     for schema in schemas:
         require(re.fullmatch(r"qihuang_[a-f0-9]{24}", schema), "Invalid release schema name")
     with closing(connection(admin_path, args.engine)) as db:

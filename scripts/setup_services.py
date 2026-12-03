@@ -3,13 +3,14 @@
 import json
 import secrets
 
-from setup_postgres import ROOT, main as setup_postgres, private_write
+from setup_postgres import ROOT, config_dir, main as setup_postgres, private_write
 
 
 def main():
     setup_postgres()
-    config = ROOT / "config/neo4j.json"
-    auth = ROOT / "config/neo4j.env"
+    folder = config_dir(ROOT)
+    config = folder / "neo4j.json"
+    auth = folder / "neo4j.env"
     if config.exists():
         settings = json.loads(config.read_text())
         if settings.get("uri") != "bolt://127.0.0.1:17687" or settings.get("user") != "neo4j":
@@ -31,7 +32,7 @@ def main():
                                              password=password, database="neo4j"), indent=2) + "\n")
     config.chmod(0o600)
     private_write(auth, value + "\n")
-    app = ROOT / "config/app.json"
+    app = folder / "app.json"
     if not app.exists():
         report_path = ROOT / "var/postgresql-report.json"
         if not report_path.exists():

@@ -18,6 +18,16 @@ from import_core import ROOT, TABLES, canonical, digest, require, write_json
 from prepare_data import DDL, check_quality, table_hash, validate
 
 VIEWS = ROOT / "scripts/schema-views.sql"
+CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout",
+                "sslmode", "sslrootcert", "sslcert", "sslkey")
+
+
+def config_dir():
+    return Path(os.environ.get("QIHUANG_CONFIG_DIR") or (ROOT / "config"))
+
+
+def config_path(name):
+    return config_dir() / name
 
 
 def copy_rows(cursor, table, rows):
@@ -43,8 +53,7 @@ def connection(config, engine="vastbase"):
     require(isinstance(settings, dict) and {"host", "port", "dbname", "user"} <= settings.keys(),
             "Connection config requires host, port, dbname, user")
     require(settings.get("password") != "REPLACE_IN_PRIVATE_CONFIG", "Replace the example password in the private config")
-    allowed = {"host", "port", "dbname", "user", "password", "connect_timeout", "sslmode", "sslrootcert", "sslcert", "sslkey"}
-    require(not settings.keys() - allowed, "Unknown connection config keys")
+    require(not settings.keys() - set(CONNECT_KEYS), "Unknown connection config keys")
     return psycopg2.connect(**({"connect_timeout": 10} | settings))
 
 
@@ -211,7 +220,7 @@ def main():
     parser.add_argument("--release", type=Path, help="Prepared directory; omit to run environment verification only")
     parser.add_argument("--report", type=Path, help="Default: var/<engine>-report.json")
     args = parser.parse_args()
-    args.config = args.config or ROOT / f"config/{args.engine}.json"
+    args.config = args.config or config_path(f"{args.engine}.json")
     args.report = args.report or ROOT / f"var/{args.engine}-report.json"
     report = dict(status="not_verified", checked_at=datetime.now(timezone.utc).isoformat(),
                   engine=args.engine, purpose="development" if args.engine == "postgresql" else "final_target",

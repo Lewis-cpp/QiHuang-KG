@@ -15,11 +15,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+from psycopg2 import sql
 from backend import graph, services
 from backend.queries import EVIDENCE_ORDER
 from import_core import require, write_json
-from import_vastbase import connection, identify
+from import_vastbase import config_path, connection, identify
 
 BATCH = 5000
 
@@ -28,7 +31,7 @@ def relational_rows(db, schema, build):
     """Read the whole release from one snapshot through the import account, without writing."""
     db.set_session(readonly=True, isolation_level="REPEATABLE READ")
     with db.cursor() as c:
-        c.execute("SELECT set_config('search_path', %s, true)", (f"{schema}, pg_catalog",))
+        c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(schema)))
         c.execute("SELECT id FROM build")
         require([r[0] for r in c.fetchall()] == [build], "Relational build differs from config/app.json")
         c.execute("SELECT id,label,type,category FROM entity ORDER BY id")
@@ -116,7 +119,7 @@ def project(rebuild):
     settings = services.application()
     build, engine = settings["build_id"], settings["database_engine"]
     started = time.monotonic()
-    with closing(connection(ROOT / f"config/{engine}.json", engine)) as db:
+    with closing(connection(config_path(f"{engine}.json"), engine)) as db:
         identify(db, engine)
         nodes, edges = relational_rows(db, settings["schema"], build)
     read_seconds = time.monotonic() - started
