@@ -31,7 +31,8 @@ class BackendGovernanceTests(unittest.TestCase):
             if isinstance(node, (ast.Import, ast.ImportFrom))
             for alias in (node.names if isinstance(node, ast.Import) else [None])
         }
-        self.assertEqual(vocab_imports, {"re", "unicodedata"})
+        self.assertEqual(vocab_imports, {"os", "pathlib", "re", "unicodedata"})
+        self.assertTrue(vocab_imports <= sys.stdlib_module_names)
 
         schemas_tree = ast.parse((ROOT / "backend/schemas.py").read_text(encoding="utf-8"))
         forbidden = {"psycopg2", "neo4j", "fastapi", "starlette", "httpx", "services"}
@@ -346,6 +347,24 @@ class BackendGovernanceTests(unittest.TestCase):
         self.assertTrue(set(map(json.dumps, first["paths"])).isdisjoint(set(map(json.dumps, second["paths"]))))
         self.assertEqual(beyond["total"], 52)
         self.assertEqual((beyond["paths"], beyond["nodes"], beyond["edges"]), ([], {}, {}))
+
+    def test_stats_and_sample_graph_optional_build_id_pinning(self):
+        client = TestClient(app)
+        active_build = services.application()["build_id"]
+        for path in ("/api/v1/stats", "/api/v1/graph/sample"):
+            ok = client.get(path, params={"build_id": active_build})
+            self.assertEqual(ok.status_code, 200, path)
+            self.assertEqual(ok.json()["build_id"], active_build)
+
+            bad = client.get(path, params={"build_id": "abc"})
+            self.assertEqual(bad.status_code, 422, path)
+            self.assertEqual(bad.json()["error"]["code"], "invalid_query")
+
+            with patch.object(services.psycopg2, "connect", side_effect=AssertionError("Must not query DB on 409")), \
+                    patch.object(services, "graph", side_effect=AssertionError("Must not query Neo4j on 409")):
+                stale = client.get(path, params={"build_id": "0" * 64})
+            self.assertEqual(stale.status_code, 409, path)
+            self.assertEqual(stale.json()["error"]["code"], "snapshot_changed")
 
 
 if __name__ == "__main__":

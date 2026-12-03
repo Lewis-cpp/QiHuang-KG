@@ -9,7 +9,7 @@ TYPE_LABELS = vocab.TYPE_LABELS
 # Only display and filter fields live on graph edges; evidence text stays in the relational store.
 EDGE_PROPERTIES = vocab.EDGE_PROPERTIES
 LIMITS = dict(nodes=50, edges=100)
-NODE_FIELDS = 'id', 'type', 'label', 'category'
+NODE_PROJECTION = '.id,.type,.label,.category'
 
 
 def id_digest(node_ids, edge_ids):
@@ -28,7 +28,7 @@ def require_projection(session, build):
 # How many full-projection edges point at a node: formulas containing a herb, patent medicines using a piece,
 # formulas linked to a pattern, and so on. A data-coverage count, not a clinical usage frequency.
 USAGE = "COUNT { (n)<-[:LINK {build_id:$build,scope:'full'}]-() }"
-NODE_MAP = 'n{.id,.type,.label,.category,usage:' + USAGE + '}'
+NODE_MAP = f'n{{{NODE_PROJECTION},usage:' + USAGE + '}'
 
 
 def require_node(session, build, entity_id):
@@ -62,7 +62,7 @@ ONE_HOP = ("MATCH (c:Entity {build_id:$build,id:$center}) UNWIND $relations AS r
            f"ORDER BY {ROLE_CASE}, "
            "usage DESC, n.label, n.id, r.id LIMIT $limit "
            f"RETURN collect({{edge:{EDGE_MAP}, outgoing:startNode(r)=c, "
-           "node:n{.id,.type,.label,.category,usage:usage}}) AS rows } "
+           f"node:n{{{NODE_PROJECTION},usage:usage}}}}) AS rows }} "
            "RETURN relation, total, rows")
 
 

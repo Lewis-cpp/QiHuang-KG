@@ -2,11 +2,9 @@
 
 import atexit
 import json
-import os
 import re
 import threading
 from contextlib import contextmanager
-from pathlib import Path
 
 import psycopg2
 from neo4j import GraphDatabase, READ_ACCESS, WRITE_ACCESS
@@ -16,10 +14,12 @@ from psycopg2.extras import RealDictCursor
 
 from backend import vocab
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = vocab.ROOT
 TYPES = vocab.TYPES
 SAMPLE_FORMULA = vocab.SAMPLE_FORMULA
 UNAVAILABLE_ERRORS = vocab.UNAVAILABLE_ERRORS
+CONNECT_KEYS = vocab.CONNECT_KEYS
+config_dir = vocab.config_dir
 ERROR_STATUS = {
     "entity_not_found": 404, "evidence_not_found": 404, "not_found": 404,
     "method_not_allowed": 405,
@@ -29,18 +29,10 @@ ERROR_STATUS = {
 }
 
 
-CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout",
-                "sslmode", "sslrootcert", "sslcert", "sslkey")
-
-
 class ServiceError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
-
-
-def config_dir():
-    return Path(os.environ.get("QIHUANG_CONFIG_DIR", ROOT / "config"))
 
 
 def config(name):
@@ -186,8 +178,8 @@ def graph_health():
     return dict(status="ready", version=version, projection=projection, build_id=build if scopes else None)
 
 
-def stats():
-    with relational() as c:
+def stats(build_id=None):
+    with relational(build_id) as c:
         c.execute("SELECT type,count(*) AS count FROM entity GROUP BY type ORDER BY type")
         types = dict((r["type"], r["count"]) for r in c.fetchall())
         c.execute("SELECT relation,count(*) AS count FROM edge GROUP BY relation ORDER BY relation")
@@ -224,8 +216,8 @@ def sample_source():
     return dict(nodes=nodes, edges=edges, build_id=build, scope="bootstrap")
 
 
-def sample_graph():
-    build = application()["build_id"]
+def sample_graph(build_id=None):
+    build = selected(build_id)["build_id"]
     with graph(readonly=True) as session:
         marker = session.run("MATCH (p:Projection {scope:'bootstrap',build_id:$build,complete:true}) RETURN p", build=build).single()
         if not marker:

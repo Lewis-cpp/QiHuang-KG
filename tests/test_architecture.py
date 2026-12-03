@@ -287,9 +287,11 @@ class ArchitectureGateTests(unittest.TestCase):
 
         for filename in ("import_vastbase.py", "setup_reader.py"):
             path = SCRIPTS_DIR / filename
-            top_level, backend_mods = collect_imports(parse_py(path))
-            self.assertNotIn("backend", top_level, f"scripts/{filename} must not depend on backend.*")
-            self.assertEqual(backend_mods, set(), f"scripts/{filename} must not depend on backend.*")
+            _, backend_mods = collect_imports(parse_py(path))
+            self.assertTrue(
+                backend_mods <= {"vocab"},
+                f"scripts/{filename} may only import pure-stdlib backend.vocab, found: {sorted(backend_mods)}",
+            )
 
     # ------------------------------------------------------------------
     # EA-02: Cross-Layer Domain Vocabulary SSOT & Helper Equivalence
@@ -317,6 +319,22 @@ class ArchitectureGateTests(unittest.TestCase):
         self.assertEqual(set(vocab.EVIDENCE_KINDS), sql_evidence_kinds)
         for kind in sql_evidence_kinds:
             self.assertIn(f"'{kind}'", queries.EVIDENCE_ORDER)
+
+        # Cross-layer config/connection SSOT identity between backend and runtime scripts
+        import import_vastbase
+        import project_graph
+        import setup_reader
+        import verify_environment
+
+        self.assertIs(services.CONNECT_KEYS, vocab.CONNECT_KEYS)
+        self.assertIs(import_vastbase.CONNECT_KEYS, vocab.CONNECT_KEYS)
+        self.assertIs(setup_reader.CONNECT_KEYS, vocab.CONNECT_KEYS)
+        self.assertIs(services.config_dir, vocab.config_dir)
+        self.assertIs(import_vastbase.config_dir, vocab.config_dir)
+        self.assertIs(import_vastbase.config_path, vocab.config_path)
+        self.assertIs(setup_reader.config_path, vocab.config_path)
+        self.assertIs(project_graph.config_path, vocab.config_path)
+        self.assertIs(verify_environment.config_path, vocab.config_path)
 
         # Endpoint type constraints parity between prepare_data.py and backend.vocab
         expected_endpoints = parse_endpoint_triples_from_sql(prepare_data.ENDPOINT_CHECK)
@@ -581,18 +599,21 @@ class ArchitectureGateTests(unittest.TestCase):
                             )
 
     def test_ea04_config_dir_isolation_in_runtime_scripts(self):
-        # Runtime/DB scripts must honor QIHUANG_CONFIG_DIR rather than hardcoding `ROOT / "config/..."`.
-        for filename in ("import_vastbase.py", "setup_reader.py", "project_graph.py", "verify_environment.py"):
-            path = SCRIPTS_DIR / filename
+        # Runtime/DB scripts and backend modules must honor QIHUANG_CONFIG_DIR rather than hardcoding `ROOT / "config/..."`.
+        targets = [
+            *(SCRIPTS_DIR / name for name in ("import_vastbase.py", "setup_reader.py", "project_graph.py", "verify_environment.py")),
+            *sorted(BACKEND_DIR.glob("*.py")),
+        ]
+        for path in targets:
             tree = parse_py(path)
             for node in tree.body:
-                # Allow the canonical `config_dir` / `config_path` helper inside `import_vastbase.py` or `setup_reader.py`.
-                if isinstance(node, ast.FunctionDef) and node.name in ("config_dir", "config_path"):
+                # Allow the canonical `config_dir` / `config_path` helper inside `backend/vocab.py`.
+                if path == BACKEND_DIR / "vocab.py" and isinstance(node, ast.FunctionDef) and node.name in ("config_dir", "config_path"):
                     continue
                 segment = ast.get_source_segment(path.read_text(encoding="utf-8"), node) or ""
                 self.assertIsNone(
                     re.search(r'\bROOT\s*/\s*f?["\']config\b', segment),
-                    f"EA-04 violation: scripts/{filename} bypasses QIHUANG_CONFIG_DIR via hardcoded ROOT / 'config...'",
+                    f"EA-04 violation: {path.relative_to(ROOT)} bypasses QIHUANG_CONFIG_DIR via hardcoded ROOT / 'config...'",
                 )
 
     # ------------------------------------------------------------------

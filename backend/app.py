@@ -3,11 +3,11 @@
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 import logging
-import pathlib
+from pathlib import Path
 import traceback
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Path, Query
+from fastapi import FastAPI, Path as PathParam, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
@@ -56,8 +56,8 @@ async def unexpected_errors(request, call_next):
 
 
 ENTITY_PATTERN = vocab.ENTITY_PATTERN  # one definition guards path parameters and AI request bodies alike
-EntityID = Annotated[str, Path(pattern=ENTITY_PATTERN, description="来源:实体类型:键")]
-EvidenceID = Annotated[str, Path(pattern=vocab.EVIDENCE_ID_PATTERN, description="证据的稳定 ID")]
+EntityID = Annotated[str, PathParam(pattern=ENTITY_PATTERN, description="来源:实体类型:键")]
+EvidenceID = Annotated[str, PathParam(pattern=vocab.EVIDENCE_ID_PATTERN, description="证据的稳定 ID")]
 BuildID = Annotated[str | None, Query(pattern=vocab.BUILD_ID_PATTERN, description="可选发布批次，不一致时返回 409")]
 Limit = Annotated[int, Query(ge=1, le=50, description="每页条数")]
 Offset = Annotated[int, Query(ge=0, le=10000, description="跳过的条数")]
@@ -91,8 +91,8 @@ def health():
 
 
 @app.get("/api/v1/stats", response_model=schemas.Stats, summary="当前发布批次规模统计")
-def stats():
-    return services.stats()
+def stats(build_id: BuildID = None):
+    return services.stats(build_id)
 
 
 @app.get("/api/v1/entities", response_model=schemas.EntityPage, summary="实体检索与类型目录")
@@ -106,8 +106,8 @@ def entities(q: Annotated[str, Query(max_length=100, description="名称或别�
 
 
 @app.get("/api/v1/graph/sample", response_model=schemas.SampleGraph, summary="四君子汤引导样例图")
-def sample_graph():
-    return services.sample_graph()
+def sample_graph(build_id: BuildID = None):
+    return services.sample_graph(build_id)
 
 
 @app.get("/api/v1/graph", response_model=schemas.GraphPage, summary="图数据库中的一跳邻域")
@@ -182,8 +182,7 @@ def ai_explain(body: schemas.AIExplainRequest):
 
 
 # --- 生产托管（m7-spec §1）：构建产物存在时，同一进程提供页面与接口；否则与开发模式完全一致。 ---
-# pathlib 而非 fastapi.Path：后者遮蔽了标准库 Path。
-DIST = (pathlib.Path(__file__).resolve().parents[1] / "frontend" / "dist").resolve()
+DIST = (Path(__file__).resolve().parents[1] / "frontend" / "dist").resolve()
 
 if (DIST / "index.html").is_file():
     from fastapi.responses import FileResponse

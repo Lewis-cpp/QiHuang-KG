@@ -15,23 +15,18 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-_SCRIPTS = str(Path(__file__).resolve().parent)
-if _SCRIPTS not in sys.path:
-    sys.path.insert(0, _SCRIPTS)
-from import_core import ROOT, TABLES, canonical, digest, require, write_json
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+from backend import vocab
+from import_core import TABLES, canonical, digest, require, write_json
 from prepare_data import DDL, check_quality, table_hash, validate
 
+ROOT = vocab.ROOT
 VIEWS = ROOT / "scripts/schema-views.sql"
-CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout",
-                "sslmode", "sslrootcert", "sslcert", "sslkey")
-
-
-def config_dir():
-    return Path(os.environ.get("QIHUANG_CONFIG_DIR") or (ROOT / "config"))
-
-
-def config_path(name):
-    return config_dir() / name
+CONNECT_KEYS = vocab.CONNECT_KEYS
+config_dir = vocab.config_dir
+config_path = vocab.config_path
 
 
 def copy_rows(cursor, table, rows):
@@ -206,7 +201,7 @@ def verify_target(c, manifest):
     require(edges == manifest["counts"]["edges_by_dataset"] and
             entities == manifest["counts"]["entities_by_dataset"], "Dataset count mismatch")
     c.execute("SELECT h.label,e.properties_json FROM edge e JOIN entity h ON h.id=e.target_id "
-              "WHERE e.source_id=%s AND e.relation='CONTAINS'", ("bencaodian:formula:si_jun_zi_tang",))
+              "WHERE e.source_id=%s AND e.relation='CONTAINS'", (vocab.SAMPLE_FORMULA,))
     composition = sorted(((r[0], json.loads(r[1])) for r in c.fetchall()), key=lambda r: r[1]["position"])
     require([(n, p["dosage_raw"]) for n, p in composition] ==
             [("人参", "9g"), ("白术", "9g"), ("茯苓", "9g"), ("甘草", "6g")], "Composition sample mismatch")
@@ -217,7 +212,7 @@ def verify_target(c, manifest):
 
 def verify_views(c, manifest):
     c.execute("SELECT herb_label,dosage_raw,role,position,quality_state FROM v_formula_composition "
-              "WHERE formula_id=%s ORDER BY position", ("bencaodian:formula:si_jun_zi_tang",))
+              "WHERE formula_id=%s ORDER BY position", (vocab.SAMPLE_FORMULA,))
     composition = [tuple(r) for r in c.fetchall()]
     require(composition == [("人参", "9g", "jun", 0, "consistent"), ("白术", "9g", "chen", 1, "consistent"),
                             ("茯苓", "9g", "zuo", 2, "consistent"), ("甘草", "6g", "shi", 3, "consistent")],

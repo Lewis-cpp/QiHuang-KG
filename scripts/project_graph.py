@@ -15,15 +15,16 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 from psycopg2 import sql
-from backend import graph, services
-from backend.queries import EVIDENCE_ORDER
+from backend import graph, services, vocab
 from import_core import canonical, require, write_json
-from import_vastbase import config_path, connection, identify
+from import_vastbase import connection, identify
+
+ROOT = vocab.ROOT
+config_path = vocab.config_path
 
 BATCH = 5000
 CONSTRAINTS = (
@@ -42,7 +43,7 @@ def relational_rows(db, schema, build):
         c.execute("SELECT id,label,type,category FROM entity ORDER BY id")
         nodes = [dict(zip(("id", "label", "type", "category"), row)) for row in c.fetchall()]
         # Same evidence order as the API, so graph edges list evidence like the detail page does.
-        c.execute("SELECT edge_id, array_agg(id ORDER BY " + EVIDENCE_ORDER + ") FROM evidence "
+        c.execute("SELECT edge_id, array_agg(id ORDER BY " + vocab.EVIDENCE_ORDER + ") FROM evidence "
                   "WHERE edge_id IS NOT NULL GROUP BY edge_id")
         evidence = dict(c.fetchall())
         c.execute("SELECT id,source_id,target_id,relation,properties_json,quality_state FROM edge ORDER BY id")
@@ -53,8 +54,8 @@ def relational_rows(db, schema, build):
             values = json.loads(properties)
             if values.get("position_source") == "target_id_order":
                 values["position"] = None  # a system-assigned order is not a source claim (spec §5.6)
-            row.update({k: values.get(k) for k in graph.EDGE_PROPERTIES} if relation == "CONTAINS"
-                       else dict.fromkeys(graph.EDGE_PROPERTIES))
+            row.update({k: values.get(k) for k in vocab.EDGE_PROPERTIES} if relation == "CONTAINS"
+                       else dict.fromkeys(vocab.EDGE_PROPERTIES))
             edges.append(row)
     db.rollback()
     return nodes, edges
@@ -82,11 +83,11 @@ def bootstrap_subset(nodes, edges):
         (dict(id=e["id"], source_id=e["source_id"], relation=e["relation"],
               target_id=e["target_id"], evidence_ids=list(e["evidence_ids"]))
          for e in edges
-         if e["source_id"] == services.SAMPLE_FORMULA
+         if e["source_id"] == vocab.SAMPLE_FORMULA
          and e["relation"] in ("CONTAINS", "ASSOCIATED_WITH_PATTERN")),
         key=lambda e: e["id"],
     )
-    wanted = {services.SAMPLE_FORMULA, *(e["target_id"] for e in sample_edges)}
+    wanted = {vocab.SAMPLE_FORMULA, *(e["target_id"] for e in sample_edges)}
     sample_nodes = sorted(
         (dict(id=n["id"], label=n["label"], type=n["type"]) for n in nodes if n["id"] in wanted),
         key=lambda n: n["id"],
@@ -116,7 +117,7 @@ def write_bootstrap(session, build, sample_nodes, sample_edges):
 
 
 def write(session, build, nodes, edges):
-    for kind, label in graph.TYPE_LABELS.items():
+    for kind, label in vocab.TYPE_LABELS.items():
         rows = [n for n in nodes if n["type"] == kind]
         # The label comes from the fixed map above, never from data; a bootstrap sample node keeps its scope.
         for chunk in batches(rows):

@@ -7,11 +7,15 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-_SCRIPTS = str(Path(__file__).resolve().parent)
-if _SCRIPTS not in sys.path:
-    sys.path.insert(0, _SCRIPTS)
-from import_core import ROOT, require
-from import_vastbase import CONNECT_KEYS, config_path, connection
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+from backend import vocab
+from import_core import require
+from import_vastbase import connection
+
+CONNECT_KEYS = vocab.CONNECT_KEYS
+config_path = vocab.config_path
 
 WRITE_PRIVILEGES = "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
 
@@ -214,7 +218,7 @@ def main():
                 "app.json requires a schema string")
         schemas = [app_data["schema"]]
     for schema in schemas:
-        require(re.fullmatch(r"qihuang_[a-f0-9]{24}", schema), "Invalid release schema name")
+        require(re.fullmatch(vocab.SCHEMA_PATTERN, schema), "Invalid release schema name")
     with closing(connection(admin_path, args.engine)) as db:
         with db.cursor() as c:
             c.execute("SELECT current_user")

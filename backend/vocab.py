@@ -1,8 +1,15 @@
 """Zero-dependency domain vocabulary, structural patterns, and pure helpers (SSOT)."""
 
+import os
+from pathlib import Path
 import re
 import unicodedata
 
+ROOT = Path(__file__).resolve().parents[1]
+CONNECT_KEYS = (
+    'host', 'port', 'dbname', 'user', 'password', 'connect_timeout',
+    'sslmode', 'sslrootcert', 'sslcert', 'sslkey',
+)
 DATASETS = ('bencaodian', 'tcm-mkg')
 TYPES = (
     'herb', 'formula', 'pattern', 'text', 'tcm_term',
@@ -79,6 +86,14 @@ DYNASTY_V1 = {
 NATURE_V1 = {'温': 'warm', '寒': 'cold', '平': 'neutral', '凉': 'cool', '热': 'hot',
              '微寒': 'slightly_cold', '微温': 'slightly_warm', '大寒': 'very_cold'}
 ROUTE_V1 = {'口服': 'Oral', '外用': 'Topical', '注射': 'Injection'}
+
+
+def config_dir():
+    return Path(os.environ.get('QIHUANG_CONFIG_DIR') or (ROOT / 'config'))
+
+
+def config_path(name):
+    return config_dir() / name
 
 
 def dynasty(value):

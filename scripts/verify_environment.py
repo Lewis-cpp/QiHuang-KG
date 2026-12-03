@@ -8,14 +8,16 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
-from backend import model_client, services
+from backend import model_client, services, vocab
 from import_core import canonical, require, write_json
-from import_vastbase import config_path, connection, identify, probe
+from import_vastbase import connection, identify, probe
 from project_graph import ensure_constraints, write_bootstrap
+
+ROOT = vocab.ROOT
+config_path = vocab.config_path
 
 
 def check_postgres():
@@ -70,7 +72,7 @@ def check_neo4j():
                 "Neo4j transaction rollback failed")
         one_hop = session.run("MATCH (:Entity {build_id:$build,id:$formula})-[r:LINK {scope:'bootstrap'}]->(:Entity {build_id:$build}) "
                               "WHERE r.relation=$relation RETURN count(r) AS count", build=build,
-                              formula=services.SAMPLE_FORMULA, relation="CONTAINS").single()["count"]
+                              formula=vocab.SAMPLE_FORMULA, relation="CONTAINS").single()["count"]
         two_hop = session.run("MATCH (:Entity {build_id:$build,id:$herb})<-[a:LINK {scope:'bootstrap'}]-(f:Entity {build_id:$build})"
                               "-[b:LINK {scope:'bootstrap'}]->(:Entity {build_id:$build,id:$pattern}) "
                               "WHERE a.relation=$contains AND b.relation=$associated RETURN count(f) AS count",
@@ -78,7 +80,7 @@ def check_neo4j():
                               contains="CONTAINS", associated="ASSOCIATED_WITH_PATTERN").single()["count"]
         require(one_hop == 4 and two_hop == 1, "Neo4j one/two-hop query mismatch")
         plan = session.run("EXPLAIN MATCH (n:Entity {build_id:$build,id:$id}) RETURN n",
-                           build=build, id=services.SAMPLE_FORMULA).consume().plan
+                           build=build, id=vocab.SAMPLE_FORMULA).consume().plan
         require("Index" in str(plan), "Neo4j plan does not use the identity index")
     return dict(status="passed", server=services.graph_health(), scope="bootstrap", build_id=build,
                 nodes=len(nodes), edges=len(edges), one_hop=one_hop, two_hop=two_hop,
@@ -95,7 +97,7 @@ def check_model():
     with services.relational() as c:
         c.execute("SELECT h.label,e.properties_json,v.id AS evidence_id FROM edge e JOIN entity h ON h.id=e.target_id "
                   "JOIN evidence v ON v.edge_id=e.id WHERE e.source_id=%s AND e.relation='CONTAINS' ORDER BY e.id,v.id",
-                  (services.SAMPLE_FORMULA,))
+                  (vocab.SAMPLE_FORMULA,))
         materials = [dict(herb=r["label"], dosage=json.loads(r["properties_json"])["dosage_raw"],
                           evidence_id=r["evidence_id"]) for r in c.fetchall()]
     explanation, emeta = model_client.complete_json(
