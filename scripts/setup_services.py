@@ -1,7 +1,9 @@
 """Reuse PostgreSQL setup and provision private Neo4j/application configuration."""
 
+import argparse
 import json
 import secrets
+import sys
 
 from setup_postgres import ROOT, config_dir, main as setup_postgres, private_write
 
@@ -47,5 +49,14 @@ def main():
     print("Ready: Neo4j private credentials and application build selection; model remains separately configured")
 
 
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args(argv)
+    try:
+        main()
+    except ValueError as error:
+        sys.exit(f"Blocked: {error}")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

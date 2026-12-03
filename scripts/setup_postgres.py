@@ -1,8 +1,11 @@
 """Create/reuse private credentials for the project-local Docker Compose database and its read-only role."""
 
+import argparse
 import json
 import os
 import secrets
+import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +18,16 @@ def config_dir(root=None):
 
 def private_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        f.write(text)
-    path.chmod(0o600)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        tmp_path.chmod(0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main():
@@ -65,5 +75,14 @@ def reader_config(settings):
     path.chmod(0o600)
 
 
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args(argv)
+    try:
+        main()
+    except ValueError as error:
+        sys.exit(f"Blocked: {error}")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

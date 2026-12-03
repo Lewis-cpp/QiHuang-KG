@@ -7,6 +7,7 @@ Run after the relational import and setup_services.py:
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -21,10 +22,14 @@ for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
 from psycopg2 import sql
 from backend import graph, services
 from backend.queries import EVIDENCE_ORDER
-from import_core import require, write_json
+from import_core import canonical, require, write_json
 from import_vastbase import config_path, connection, identify
 
 BATCH = 5000
+CONSTRAINTS = (
+    "CREATE CONSTRAINT entity_identity IF NOT EXISTS FOR (n:Entity) REQUIRE (n.build_id,n.id) IS UNIQUE",
+    "CREATE CONSTRAINT projection_identity IF NOT EXISTS FOR (p:Projection) REQUIRE (p.build_id,p.scope) IS UNIQUE",
+)
 
 
 def relational_rows(db, schema, build):
@@ -60,13 +65,54 @@ def batches(rows):
         yield rows[start:start + BATCH]
 
 
-def prepare(session):
-    for statement in (
-            "CREATE CONSTRAINT entity_identity IF NOT EXISTS FOR (n:Entity) REQUIRE (n.build_id,n.id) IS UNIQUE",
-            "CREATE CONSTRAINT projection_identity IF NOT EXISTS FOR (p:Projection) REQUIRE (p.build_id,p.scope) IS UNIQUE",
-            "CREATE INDEX link_identity IF NOT EXISTS FOR ()-[r:LINK]-() ON (r.build_id, r.id)",
-            "CALL db.awaitIndexes(60)"):
+def ensure_constraints(session, timeout=60):
+    for statement in CONSTRAINTS:
         session.run(statement).consume()
+    session.run(f"CALL db.awaitIndexes({int(timeout)})").consume()
+
+
+def prepare(session):
+    for statement in (*CONSTRAINTS, "CREATE INDEX link_identity IF NOT EXISTS FOR ()-[r:LINK]-() ON (r.build_id, r.id)"):
+        session.run(statement).consume()
+    session.run("CALL db.awaitIndexes(60)").consume()
+
+
+def bootstrap_subset(nodes, edges):
+    sample_edges = sorted(
+        (dict(id=e["id"], source_id=e["source_id"], relation=e["relation"],
+              target_id=e["target_id"], evidence_ids=list(e["evidence_ids"]))
+         for e in edges
+         if e["source_id"] == services.SAMPLE_FORMULA
+         and e["relation"] in ("CONTAINS", "ASSOCIATED_WITH_PATTERN")),
+        key=lambda e: e["id"],
+    )
+    wanted = {services.SAMPLE_FORMULA, *(e["target_id"] for e in sample_edges)}
+    sample_nodes = sorted(
+        (dict(id=n["id"], label=n["label"], type=n["type"]) for n in nodes if n["id"] in wanted),
+        key=lambda n: n["id"],
+    )
+    return sample_nodes, sample_edges
+
+
+def write_bootstrap(session, build, sample_nodes, sample_edges):
+    """Maintain the M0/M1 sample projection without overwriting full-projection node scopes."""
+    if not sample_nodes:
+        return
+    payload = dict(nodes=sample_nodes, edges=sample_edges, build_id=build, scope="bootstrap")
+    sha = hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()
+    def _tx(tx):
+        tx.run("UNWIND $rows AS row MERGE (n:Entity {build_id:$build,id:row.id}) "
+               "ON CREATE SET n.label=row.label, n.type=row.type, n.scope='bootstrap'",
+               rows=sample_nodes, build=build).consume()
+        tx.run("UNWIND $rows AS row MATCH (s:Entity {build_id:$build,id:row.source_id}) "
+               "MATCH (t:Entity {build_id:$build,id:row.target_id}) "
+               "MERGE (s)-[r:LINK {build_id:$build,id:row.id,scope:'bootstrap'}]->(t) "
+               "SET r.relation=row.relation, r.evidence_ids=row.evidence_ids",
+               rows=sample_edges, build=build).consume()
+        tx.run("MERGE (p:Projection {build_id:$build,scope:'bootstrap'}) "
+               "SET p.complete=true, p.node_count=$nodes, p.edge_count=$edges, p.source_sha256=$sha",
+               build=build, nodes=len(sample_nodes), edges=len(sample_edges), sha=sha).consume()
+    session.execute_write(_tx)
 
 
 def write(session, build, nodes, edges):
@@ -123,18 +169,25 @@ def project(rebuild):
         identify(db, engine)
         nodes, edges = relational_rows(db, settings["schema"], build)
     read_seconds = time.monotonic() - started
+    sample_nodes, sample_edges = bootstrap_subset(nodes, edges)
     with services.graph() as session:
         prepare(session)
         marker = session.run("MATCH (p:Projection {build_id:$build,scope:'full'}) RETURN p{.*} AS p",
                              build=build).single()
+        boot_ready = session.run(
+            "MATCH (p:Projection {build_id:$build,scope:'bootstrap',complete:true}) RETURN count(p) AS n",
+            build=build).single()["n"]
         if marker and marker["p"].get("complete") is True and not rebuild:
             result = verify(session, build, nodes, edges)
             require(all(result["checks"].values()), "Existing projection differs from PostgreSQL; rerun with --rebuild")
+            if not boot_ready:
+                write_bootstrap(session, build, sample_nodes, sample_edges)
             return dict(status="reused", build_id=build, **result, projection=jsonable(marker["p"]), heap=memory(session))
         # Readers get 503 projection_not_ready until verification passes again.
         session.run("MERGE (p:Projection {build_id:$build,scope:'full'}) SET p.complete=false", build=build).consume()
         write_started = time.monotonic()
         write(session, build, nodes, edges)
+        write_bootstrap(session, build, sample_nodes, sample_edges)
         write_seconds = time.monotonic() - write_started
         result = verify(session, build, nodes, edges)
         require(all(result["checks"].values()), f"Projection verification failed: {result['checks']}")
@@ -165,18 +218,32 @@ def prune(old):
     return dict(status="pruned", build_id=old, nodes_removed=removed)
 
 
+def redact_error(error):
+    if isinstance(error, (services.ServiceError, ValueError, ImportError)):
+        return str(error)
+    pgcode = getattr(error, "pgcode", None)
+    return f"{type(error).__name__}; SQLSTATE={pgcode}" if pgcode else type(error).__name__
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rebuild", action="store_true", help="Rewrite even when a complete projection exists")
     parser.add_argument("--prune", metavar="BUILD_ID", help="Remove every node and edge of an old batch")
     parser.add_argument("--report", type=Path, default=ROOT / "var/graph-projection-report.json")
     args = parser.parse_args()
-    report = prune(args.prune) if args.prune else project(args.rebuild)
+    try:
+        report = prune(args.prune) if args.prune else project(args.rebuild)
+    except Exception as error:
+        report = dict(
+            status="blocked" if isinstance(error, (services.ServiceError, ValueError, ImportError)) else "failed",
+            error=redact_error(error),
+        )
     report["checked_at"] = datetime.now(timezone.utc).isoformat()
     args.report.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.report, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["status"] in ("projected", "reused", "pruned") else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

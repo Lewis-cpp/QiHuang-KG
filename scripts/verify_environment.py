@@ -1,7 +1,6 @@
 """Verify actual services; --check-model makes two bounded, potentially billed model calls."""
 
 import argparse
-import hashlib
 import json
 import sys
 import uuid
@@ -16,6 +15,7 @@ for _entry in (str(Path(__file__).resolve().parent), str(ROOT)):
 from backend import model_client, services
 from import_core import canonical, require, write_json
 from import_vastbase import config_path, connection, identify, probe
+from project_graph import ensure_constraints, write_bootstrap
 
 
 def check_postgres():
@@ -26,36 +26,32 @@ def check_postgres():
     return dict(status="passed", **identity, probe=checks, data=services.stats())
 
 
+def _normalized_edges(rows):
+    return [dict(id=r["id"], source_id=r["source_id"], relation=r["relation"],
+                 target_id=r["target_id"], evidence_ids=sorted(r["evidence_ids"])) for r in rows]
+
+
 def check_neo4j():
     from neo4j.exceptions import ConstraintError
     data = services.sample_source()
     build = data["build_id"]
     with services.graph() as session:
-        session.run("CREATE CONSTRAINT entity_identity IF NOT EXISTS FOR (n:Entity) "
-                    "REQUIRE (n.build_id,n.id) IS UNIQUE").consume()
-        session.run("CREATE CONSTRAINT projection_identity IF NOT EXISTS FOR (p:Projection) "
-                    "REQUIRE (p.build_id,p.scope) IS UNIQUE").consume()
-        session.run("CALL db.awaitIndexes(30)").consume()
-        with session.begin_transaction(timeout=15) as tx:
-            tx.run("UNWIND $rows AS row MERGE (n:Entity {build_id:$build,id:row.id}) "
-                   "SET n.label=row.label,n.type=row.type,n.scope='bootstrap'", rows=data["nodes"], build=build).consume()
-            tx.run("UNWIND $rows AS row MATCH (s:Entity {build_id:$build,id:row.source_id}),"
-                   "(t:Entity {build_id:$build,id:row.target_id}) "
-                   # Keyed by scope: the full projection (M3) has its own LINK with the same edge ID.
-                   "MERGE (s)-[r:LINK {build_id:$build,id:row.id,scope:'bootstrap'}]->(t) "
-                   "SET r.relation=row.relation,r.evidence_ids=row.evidence_ids",
-                   rows=data["edges"], build=build).consume()
-            nodes = tx.run("MATCH (n:Entity {build_id:$build,scope:'bootstrap'}) "
-                           "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=build).data()
-            edges = tx.run("MATCH (s:Entity {build_id:$build})-[r:LINK {build_id:$build,scope:'bootstrap'}]->(t:Entity) "
-                           "RETURN r.id AS id,s.id AS source_id,r.relation AS relation,t.id AS target_id," 
-                           "r.evidence_ids AS evidence_ids ORDER BY id", build=build).data()
-            require(nodes == data["nodes"] and edges == data["edges"], "Graph sample differs from PostgreSQL")
-            tx.run("MERGE (p:Projection {build_id:$build,scope:'bootstrap'}) "
-                   "SET p.complete=true,p.node_count=$nodes,p.edge_count=$edges,p.source_sha256=$sha",
-                   build=build, nodes=len(nodes), edges=len(edges),
-                   sha=hashlib.sha256(canonical(data).encode()).hexdigest()).consume()
-            tx.commit()
+        ready = session.run(
+            "MATCH (p:Projection {build_id:$build,scope:'bootstrap',complete:true}) RETURN count(p) AS count",
+            build=build).single()["count"]
+        if not ready:
+            ensure_constraints(session, timeout=30)
+            write_bootstrap(session, build, data["nodes"], data["edges"])
+        edges = session.run(
+            "MATCH (s:Entity {build_id:$build})-[r:LINK {build_id:$build,scope:'bootstrap'}]->(t:Entity {build_id:$build}) "
+            "RETURN r.id AS id,s.id AS source_id,r.relation AS relation,t.id AS target_id,"
+            "r.evidence_ids AS evidence_ids ORDER BY id", build=build).data()
+        nodes = session.run(
+            "MATCH (n:Entity {build_id:$build}) "
+            "WHERE EXISTS { (n)-[:LINK {build_id:$build,scope:'bootstrap'}]-() } "
+            "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=build).data()
+        require(nodes == data["nodes"] and _normalized_edges(edges) == _normalized_edges(data["edges"]),
+                "Graph sample differs from PostgreSQL")
         # The duplicate must be rejected by the actual unique constraint.
         try:
             with session.begin_transaction() as tx:
@@ -118,26 +114,35 @@ def check_model():
                 scope="connection_and_contract_smoke_test_not_full_AI_acceptance")
 
 
+def safe_error(error):
+    if isinstance(error, (services.ServiceError, ValueError)):
+        return str(error)
+    return type(error).__name__
+
+
 def main():
+    default_report = ROOT / "var/environment-report.json"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-model", action="store_true")
-    parser.add_argument("--report", type=Path, default=ROOT / "var/environment-report.json")
+    parser.add_argument("--report", type=Path, default=default_report)
     args = parser.parse_args()
     report = dict(checked_at=datetime.now(timezone.utc).isoformat(), services={})
     for name, fn in (("postgresql", check_postgres), ("neo4j", check_neo4j)):
         try:
             report["services"][name] = fn()
         except Exception as error:
-            report["services"][name] = dict(status="failed", error=str(error) if isinstance(error, services.ServiceError)
-                                            else type(error).__name__)
+            report["services"][name] = dict(status="failed", error=safe_error(error))
     if args.check_model:
         try:
             report["services"]["model"] = check_model()
         except Exception as error:
             report["services"]["model"] = dict(status="blocked" if isinstance(error, services.ServiceError)
                 and error.code.endswith("not_configured") else "failed",
-                error=str(error) if isinstance(error, services.ServiceError) else type(error).__name__)
-        write_json(ROOT / "var/model-verification.json", report["services"]["model"])
+                error=safe_error(error))
+        model_report = (ROOT / "var/model-verification.json" if args.report.resolve() == default_report.resolve()
+                        else args.report.parent / "model-verification.json")
+        model_report.parent.mkdir(parents=True, exist_ok=True)
+        write_json(model_report, report["services"]["model"])
     else:
         report["services"]["model"] = model_client.status()
     passed = all(r["status"] in ("passed", "verified") for r in report["services"].values())
