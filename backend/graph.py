@@ -104,15 +104,25 @@ def neighborhood(center, relations=None, build_id=None):
 
 
 # Fixed two-hop Cypher per template; the relational twin lives in queries.TEMPLATES.
+# Both total and the ordered page are computed inside Neo4j in one round-trip.
 PATH_TEMPLATES = {
     'herb_patterns_via_formula': (
         'herb',
+        "CALL () { "
+        "MATCH (:Entity {build_id:$build,id:$id})<-[:LINK {build_id:$build,scope:'full',relation:'CONTAINS'}]-"
+        "(:Entity {build_id:$build})-[:LINK {build_id:$build,scope:'full',relation:'ASSOCIATED_WITH_PATTERN'}]->"
+        "(:Entity {build_id:$build}) "
+        "RETURN count(*) AS total "
+        "} "
+        "CALL () { "
         "MATCH (h:Entity {build_id:$build,id:$id})<-[a:LINK {build_id:$build,scope:'full',relation:'CONTAINS'}]-"
         "(f:Entity {build_id:$build})-[b:LINK {build_id:$build,scope:'full',relation:'ASSOCIATED_WITH_PATTERN'}]->"
         "(p:Entity {build_id:$build}) "
-        f"RETURN a{{{EDGE_FIELDS}}} AS a, "
-        f"b{{{EDGE_FIELDS}}} AS b, "
-        "f{.id,.type,.label} AS f, p{.id,.type,.label} AS p"),
+        "WITH a, b, f, p ORDER BY p.label, f.label, p.id, f.id SKIP $offset LIMIT $limit "
+        f"RETURN collect({{a:a{{{EDGE_FIELDS}}}, b:b{{{EDGE_FIELDS}}}, "
+        "f:f{.id,.type,.label}, p:p{.id,.type,.label}}) AS rows "
+        "} "
+        "RETURN total, rows"),
 }
 
 
@@ -125,11 +135,10 @@ def paths(template, entity_id, limit, offset, build_id=None):
         start = require_node(session, build, entity_id)
         if start['type'] != expected:
             raise services.ServiceError('unsupported_entity_type', '该实体类型不适用于所选关系模板')
-        rows = session.run(cypher, build=build, id=entity_id).data()
-    # Same order as the relational template: pattern label, formula label, then IDs, in code point order.
-    rows.sort(key=lambda r: (r['p']['label'], r['f']['label'], r['p']['id'], r['f']['id']))
+        record = session.run(cypher, build=build, id=entity_id, offset=offset, limit=limit).single()
+    total, rows = record['total'], record['rows']
     result, nodes, edges = [], {}, {}
-    for row in rows[offset:offset + limit]:
+    for row in rows:
         nodes[entity_id] = {k: start[k] for k in ('id', 'type', 'label')}
         nodes[row['f']['id']] = row['f']
         nodes[row['p']['id']] = row['p']
@@ -138,4 +147,4 @@ def paths(template, entity_id, limit, offset, build_id=None):
         result.append(dict(node_ids=[entity_id, row['f']['id'], row['p']['id']],
                            edge_ids=[row['a']['id'], row['b']['id']]))
     return dict(template=template, entity_id=entity_id, paths=result, nodes=nodes, edges=edges,
-                note=queries.TWO_HOP_NOTE, total=len(rows), limit=limit, offset=offset, build_id=build)
+                note=queries.TWO_HOP_NOTE, total=total, limit=limit, offset=offset, build_id=build)

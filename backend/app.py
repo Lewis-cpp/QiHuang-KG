@@ -1,8 +1,10 @@
 """Run with .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000."""
 
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import pathlib
+import traceback
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Path, Query
@@ -13,7 +15,9 @@ from starlette.exceptions import HTTPException
 from backend import ai, explain, graph, model_client, queries, schemas, services, vocab
 
 app = FastAPI(title="QiHuang-KG", version="0.3.0", description="中医药知识检索与学习 · 详情、来源证据与图谱",
-              responses={status: {"model": schemas.ErrorResponse} for status in (404, 409, 422, 500, 502, 503)})
+              responses={status: {"model": schemas.ErrorResponse} for status in (404, 405, 409, 422, 500, 502, 503)})
+HEALTH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qihuang-health")
+atexit.register(HEALTH_POOL.shutdown, wait=False)
 
 
 @app.exception_handler(services.ServiceError)
@@ -42,7 +46,12 @@ async def unexpected_errors(request, call_next):
     try:
         return await call_next(request)
     except Exception as error:
-        logging.getLogger(__name__).error("Unhandled API exception: %s", type(error).__name__)
+        # Never format str(error) (may contain DSNs/secrets); attach path and frames on LogRecord extra.
+        logging.getLogger(__name__).error(
+            "Unhandled API exception: %s", type(error).__name__,
+            extra={"method": request.method, "path": request.url.path,
+                   "stack": "".join(traceback.format_tb(error.__traceback__))},
+        )
         return service_error(request, services.ServiceError("internal_error", "服务暂时无法处理请求"))
 
 
@@ -54,7 +63,7 @@ Limit = Annotated[int, Query(ge=1, le=50, description="每页条数")]
 Offset = Annotated[int, Query(ge=0, le=10000, description="跳过的条数")]
 
 
-@app.get("/api/v1/health/live")
+@app.get("/api/v1/health/live", response_model=schemas.LiveStatus, summary="进程存活探针")
 def live():
     return {"status": "alive"}
 
@@ -64,14 +73,16 @@ def checked(fn):
         return fn()
     except services.ServiceError as error:
         return dict(status="unavailable", code=error.code, message=str(error))
+    except Exception:
+        return dict(status="unavailable", code="internal_error", message="健康检查异常")
 
 
-@app.get("/api/v1/health")
+@app.get("/api/v1/health", response_model=schemas.Health,
+         responses={503: {"model": schemas.Health}}, summary="数据库、图谱与模型健康状态")
 def health():
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        pg = pool.submit(checked, services.database_health)
-        neo4j = pool.submit(checked, services.graph_health)
-        components = dict(database=pg.result(), neo4j=neo4j.result(), model=model_client.status())
+    pg = HEALTH_POOL.submit(checked, services.database_health)
+    neo4j = HEALTH_POOL.submit(checked, services.graph_health)
+    components = dict(database=pg.result(), neo4j=neo4j.result(), model=model_client.status())
     components["neo4j"].setdefault("projection", "not_ready")
     ready = components["database"]["status"] == "ready"
     all_verified = ready and components["neo4j"]["status"] == "ready" and components["model"]["status"] == "verified"
@@ -79,7 +90,7 @@ def health():
         status="ready" if all_verified else "degraded" if ready else "unavailable", services=components))
 
 
-@app.get("/api/v1/stats")
+@app.get("/api/v1/stats", response_model=schemas.Stats, summary="当前发布批次规模统计")
 def stats():
     return services.stats()
 
@@ -94,7 +105,7 @@ def entities(q: Annotated[str, Query(max_length=100, description="名称或别�
     return queries.search_entities(q, type, dataset, limit, offset, build_id)
 
 
-@app.get("/api/v1/graph/sample")
+@app.get("/api/v1/graph/sample", response_model=schemas.SampleGraph, summary="四君子汤引导样例图")
 def sample_graph():
     return services.sample_graph()
 
@@ -157,9 +168,6 @@ def relation_query(template: Annotated[Literal[tuple(vocab.QUERY_TEMPLATES)], Qu
 @app.post("/api/v1/ai/query", response_model=schemas.AIQueryResult,
           summary="自然语言条件查询：模型只提出白名单条件，后端校验、解析后执行参数化查询")
 def ai_query(body: schemas.AIQueryRequest):
-    with_conditions = body.conditions is not None
-    if (body.question is None) != with_conditions or with_conditions != (body.target_type is not None):
-        raise services.ServiceError("invalid_query", "请只提供 question，或同时提供 conditions 与 target_type")
     if body.question is not None:
         return ai.ask(body.question, body.build_id)
     # Disambiguated conditions skip the model: a second call could propose different conditions (M4 doc §8).
@@ -175,13 +183,14 @@ def ai_explain(body: schemas.AIExplainRequest):
 
 # --- 生产托管（m7-spec §1）：构建产物存在时，同一进程提供页面与接口；否则与开发模式完全一致。 ---
 # pathlib 而非 fastapi.Path：后者遮蔽了标准库 Path。
-DIST = pathlib.Path(__file__).resolve().parents[1] / "frontend" / "dist"
+DIST = (pathlib.Path(__file__).resolve().parents[1] / "frontend" / "dist").resolve()
 
 if (DIST / "index.html").is_file():
     from fastapi.responses import FileResponse
     from starlette.staticfiles import StaticFiles
 
-    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+    if (DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa_fallback(path: str):

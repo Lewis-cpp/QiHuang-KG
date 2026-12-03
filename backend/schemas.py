@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from backend import vocab
 
@@ -28,6 +28,58 @@ class Node(BaseModel):
 class DatasetSummary(BaseModel):
     id: str
     title: str
+
+
+class DatasetVersion(DatasetSummary):
+    version_label: str
+
+
+class LiveStatus(BaseModel):
+    status: Literal['alive']
+
+
+class Service(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    status: str
+    code: str | None = None
+    message: str | None = None
+    projection: str | None = None
+    version: str | None = None
+    engine: str | None = None
+    build_id: str | None = None
+    model: str | None = None
+    checked_at: str | None = None
+
+
+class Health(BaseModel):
+    status: Literal['ready', 'degraded', 'unavailable']
+    services: dict[str, Service]
+
+
+class Stats(BaseModel):
+    build_id: str
+    entities: int
+    edges: int
+    business_records: int
+    evidence: int
+    entity_types: dict[str, int]
+    relations: dict[str, int]
+    datasets: list[DatasetVersion]
+
+
+class SampleEdge(BaseModel):
+    id: str
+    source_id: str
+    target_id: str
+    relation: str
+    evidence_ids: list[str]
+
+
+class SampleGraph(BaseModel):
+    nodes: list[Node]
+    edges: list[SampleEdge]
+    build_id: str
+    scope: Literal['bootstrap']
 
 
 class Alias(BaseModel):
@@ -266,6 +318,13 @@ class AIQueryRequest(BaseModel):
     target_type: str | None = Field(default=None, max_length=40)
     build_id: str | None = Field(default=None, pattern=vocab.BUILD_ID_PATTERN)
 
+    @model_validator(mode='after')
+    def check_mode(self):
+        with_conditions = self.conditions is not None
+        if (self.question is None) != with_conditions or with_conditions != (self.target_type is not None):
+            raise ValueError('请只提供 question，或同时提供 conditions 与 target_type')
+        return self
+
 
 class AIConditionResult(BaseModel):
     field: str
@@ -316,12 +375,20 @@ class ExplainSection(BaseModel):
     sentences: list[ExplainSentence]
 
 
+class ExplainMaterial(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    ref: str
+    kind: Literal['attributes', 'composition', 'pattern', 'source']
+    text: str
+    evidence_ids: list[str]
+
+
 class AIExplainResult(BaseModel):
     status: Literal['ok', 'explanation_unavailable']
     entity_id: str
     sections: list[ExplainSection]
     insufficient: list[str]
-    materials: list[dict[str, Any]]
+    materials: list[ExplainMaterial]
     failure: list[str] | None
     attempts: int
     model: str | None

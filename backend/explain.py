@@ -401,23 +401,23 @@ def explain(entity_id, build_id=None):
     """Gather, at most two generations, validate; two failures degrade with the full materials."""
     bundle = gather(entity_id, build_id)
     usage, model_name, failures, attempts = [], None, None, 0
-    for attempt in (1, 2):
-        attempts = attempt
-        output, meta = model_client.complete_json(
-            EXPLAIN_SYSTEM, user_content(bundle, failures),
-            log=dict(endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt))
-        usage.append(meta['usage'])
-        model_name = meta['model']
-        failures = validate(output, bundle)
-        if not failures:
-            parsed = OutputOut.model_validate(output).model_dump()
-            return dict(status='ok', entity_id=bundle['entity_id'], sections=cited_sections(parsed, bundle),
-                        insufficient=parsed['insufficient'], materials=bundle['materials'], failure=None,
-                        attempts=attempt, model=model_name, prompt_version=EXPLAIN_PROMPT, usage=usage,
-                        build_id=bundle['build_id'])
-        if attempt == 1:
+    with model_client.slot():
+        for attempt in (1, 2):
+            attempts = attempt
+            output, meta = model_client.complete_json(
+                EXPLAIN_SYSTEM, user_content(bundle, failures),
+                log=dict(endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt))
+            usage.append(meta['usage'])
+            model_name = meta['model']
+            failures = validate(output, bundle)
+            if not failures:
+                parsed = OutputOut.model_validate(output).model_dump()
+                return dict(status='ok', entity_id=bundle['entity_id'], sections=cited_sections(parsed, bundle),
+                            insufficient=parsed['insufficient'], materials=bundle['materials'], failure=None,
+                            attempts=attempt, model=model_name, prompt_version=EXPLAIN_PROMPT, usage=usage,
+                            build_id=bundle['build_id'])
             model_client.record(dict(
-                endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=1,
+                endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt,
                 request_id=meta['request_id'], model=meta['model'], usage=None, elapsed_ms=None,
                 status='validation_failed', failure=failures))
     return dict(status='explanation_unavailable', entity_id=bundle['entity_id'], sections=[], insufficient=[],
