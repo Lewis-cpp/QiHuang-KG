@@ -31,7 +31,7 @@ STRIP_ENV = (
     "QIHUANG_ALLOW_NEO4J_WRITE",
 )
 
-PYTHON_MODULES = (
+CORE_MODULES = (
     "tests.test_database_config",
     "tests.test_import_core",
     "tests.test_data_pipeline",
@@ -43,6 +43,19 @@ PYTHON_MODULES = (
     "tests.test_eval_sets",
     "tests.test_deploy",
 )
+
+
+def discover_modules(skip_pipeline: bool) -> list[str]:
+    ordered = list(CORE_MODULES)
+    discovered = sorted(
+        f"tests.{path.stem}"
+        for path in (ROOT / "tests").glob("test_*.py")
+        if f"tests.{path.stem}" not in ordered
+    )
+    modules = ordered + discovered
+    if skip_pipeline:
+        modules = [m for m in modules if m != "tests.test_data_pipeline"]
+    return modules
 
 
 def clean_env() -> dict[str, str]:
@@ -74,7 +87,7 @@ def main() -> int:
     timings.append(("frontend:build", run_step("frontend build & vue-tsc", ["npm", "--prefix", "frontend", "run", "build"], env)))
     timings.append(("frontend:test", run_step("frontend node --test", ["npm", "--prefix", "frontend", "test"], env)))
 
-    modules = [m for m in PYTHON_MODULES if not (args.skip_pipeline and m == "tests.test_data_pipeline")]
+    modules = discover_modules(args.skip_pipeline)
     for mod in modules:
         timings.append((mod, run_step(mod, [sys.executable, "-m", "unittest", "-v", mod], env)))
 
