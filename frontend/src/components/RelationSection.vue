@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { get, useLoader } from '../api/client'
 import type { Direction, NeighborEdge, NeighborPage } from '../api/types'
-import { label, number, roleNames, sectionTitle, typeNames } from '../labels'
+import { formatEdgeProperty, formatPosition, label, number, sectionTitle, typeNames } from '../labels'
 import AttributeValue from './AttributeValue.vue'
 import EvidenceLinks from './EvidenceLinks.vue'
 import Pager from './Pager.vue'
@@ -40,12 +40,11 @@ const conflictValues = (edge: NeighborEdge) =>
 // A null claim on a conflicting edge means the sources disagree (spec §5.6), not that the value is missing.
 function claim(edge: NeighborEdge, key: string, missing: string) {
   const value = edge.properties[key]
-  if (value != null && value !== '') return { text: key === 'role' ? label(roleNames, String(value)) : String(value), conflict: false }
+  if (value != null && value !== '') return { text: formatEdgeProperty(key, value), conflict: false }
   return conflicting(edge) ? { text: '⚠ 来源记载不一致', conflict: true } : { text: missing, conflict: false }
 }
 const fallbackPosition = (edge: NeighborEdge) => edge.properties.position_source === 'target_id_order'
-const position = (edge: NeighborEdge) =>
-  fallbackPosition(edge) || typeof edge.properties.position !== 'number' ? '—' : String(edge.properties.position + 1)
+const position = (edge: NeighborEdge) => formatPosition(edge.properties.position, edge.properties.position_source)
 const anyConflict = computed(() => data.value?.items.some(i => conflicting(i.edge)) ?? false)
 const anyFallback = computed(() => data.value?.items.some(i => fallbackPosition(i.edge)) ?? false)
 const anyCorrection = computed(() => data.value?.items.some(i => correction(i.edge)) ?? false)

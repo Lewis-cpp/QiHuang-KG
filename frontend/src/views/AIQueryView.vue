@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
-import { get, post, useLoader } from '../api/client'
-import type { AICondition, AIQueryResult, Health } from '../api/types'
+import { post, useHealth, useLoader } from '../api/client'
+import type { AICondition, AIQueryResult } from '../api/types'
 import { label, number, setTitle, typeNames } from '../labels'
 import EntityHitItem from '../components/EntityHitItem.vue'
 import StateView from '../components/StateView.vue'
@@ -18,9 +18,8 @@ const choices = ref<Record<string, string>>({})
 const carried = ref<string[]>([])
 const unsupported = computed(() => [...new Set([...carried.value, ...(data.value?.unsupported ?? [])])])
 const { data, error, loading, load } = useLoader(signal => post<AIQueryResult>('/ai/query', request.value, { signal }))
-const health = useLoader(signal => get<Health>('/health', {}, { signal, pinBuild: false, acceptStatus: [503] }))
+const health = useHealth()
 onMounted(() => void health.load())
-const modelReady = computed(() => !health.data.value || health.data.value.services.model?.status === 'verified')
 
 const key = (item: { field: string; value: string }) => `${item.field}\u0000${item.value}`
 const ready = computed(() => (data.value?.candidates ?? []).every(group => choices.value[key(group)]))
@@ -53,7 +52,7 @@ function resubmit(result: AIQueryResult) {
 
   <section class="panel" aria-labelledby="ai-heading">
     <div class="section-heading"><h2 id="ai-heading">提问</h2></div>
-    <p v-if="!modelReady" class="notice-text" role="status">模型未就绪：{{ health.data.value?.services.model?.message || '尚未完成真实调用验证' }}。仍可尝试提交。</p>
+    <p v-if="!health.modelReady.value" class="notice-text" role="status">模型未就绪：{{ health.modelService.value?.message || '尚未完成真实调用验证' }}。仍可尝试提交。</p>
     <form class="search" @submit.prevent="ask()">
       <label class="sr-only" for="question">问题</label>
       <input id="question" v-model="question" :maxlength="MAX_LENGTH" placeholder="例如：含甘草的补益剂" />

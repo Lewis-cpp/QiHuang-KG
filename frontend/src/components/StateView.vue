@@ -26,7 +26,7 @@ const kind = computed(() => props.error ? errorKind(props.error, props.invalidIs
       <p>{{ error?.message }}</p>
       <button type="button" class="ghost-button" @click="$emit('retry')">重试</button>
     </div>
-    <p v-else-if="kind === 'snapshot'" class="error" role="alert">数据已更新到新批次，请点击页面顶部的“刷新”。</p>
+    <p v-else-if="kind === 'snapshot'" class="state-message">数据已更新到新批次，请点击页面顶部的“刷新”。</p>
     <p v-else-if="kind === 'error'" class="error" role="alert">{{ error?.message }}</p>
     <p v-else-if="empty" class="empty">{{ emptyText }}</p>
     <slot v-else />

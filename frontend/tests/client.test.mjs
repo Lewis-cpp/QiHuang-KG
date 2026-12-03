@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
 import { after, afterEach, beforeEach, mock, test } from 'node:test'
+import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 
 const server = await createServer({
   configFile: false,
+  plugins: [vue()],
   server: { middlewareMode: true, hmr: false, watch: null },
 })
 after(() => server.close())
 const client = await server.ssrLoadModule('/src/api/client.ts')
 const labels = await server.ssrLoadModule('/src/labels.ts')
 const fieldLabels = await server.ssrLoadModule('/src/fieldLabels.ts')
+const AttributeValue = (await server.ssrLoadModule('/src/components/AttributeValue.vue')).default
+const StateView = (await server.ssrLoadModule('/src/components/StateView.vue')).default
 const BUILD_A = 'a'.repeat(64)
 const BUILD_B = 'b'.repeat(64)
 
@@ -189,3 +195,46 @@ test('vocabulary SSOT derives relationNames, covers 5 evidence kinds, and format
   assert.equal(labels.formatEdgeProperty('position', 0), '1')
   assert.equal(labels.formatPosition(0, 'target_id_order'), '—')
 })
+
+test('AttributeValue translates nested precaution categories and preserves non-precaution categories', async () => {
+  const precautionHtml = await renderToString(createSSRApp({
+    render: () => h(AttributeValue, {
+      field: 'pregnancy',
+      value: { category: 'contraindicated', note_zh: '孕妇禁用', note_en: 'Contraindicated in pregnancy' },
+    }),
+  }))
+  assert.match(precautionHtml, /禁用/)
+  assert.match(precautionHtml, /孕妇禁用/)
+  assert.doesNotMatch(precautionHtml, /contraindicated/)
+
+  const constituentHtml = await renderToString(createSSRApp({
+    render: () => h(AttributeValue, {
+      field: 'active_constituents',
+      value: [{ name: '甘草酸', category: 'triterpenoid saponin' }],
+    }),
+  }))
+  assert.match(constituentHtml, /triterpenoid saponin/)
+})
+
+test('StateView suppresses duplicate role="alert" on 409 snapshot errors while keeping 503 alerts', async () => {
+  const renderState = props => {
+    const app = createSSRApp({ render: () => h(StateView, props) })
+    app.component('RouterLink', (_, { slots }) => slots.default?.())
+    return renderToString(app)
+  }
+
+  const snapshotHtml = await renderState({
+    loading: false,
+    error: new client.ApiError(409, 'snapshot_changed', '数据批次已更新，请刷新后重试'),
+  })
+  assert.match(snapshotHtml, /数据已更新到新批次/)
+  assert.doesNotMatch(snapshotHtml, /role="alert"/)
+
+  const unavailableHtml = await renderState({
+    loading: false,
+    error: new client.ApiError(503, 'database_unavailable', '关系数据库暂时不可用'),
+  })
+  assert.match(unavailableHtml, /role="alert"/)
+  assert.match(unavailableHtml, /重试/)
+})
+

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { get, useLoader } from '../api/client'
-import type { DatasetPage, Health, Stats } from '../api/types'
+import { get, useHealth, useLoader } from '../api/client'
+import type { DatasetPage, Stats } from '../api/types'
 import { label, number, projectionNames, relationNames, serviceStates, setTitle, typeNames } from '../labels'
 import CopyText from '../components/CopyText.vue'
 import StateView from '../components/StateView.vue'
@@ -9,7 +9,7 @@ import StateView from '../components/StateView.vue'
 const services = { database: '关系主库', neo4j: 'Neo4j 图库', model: '模型服务' }
 // These endpoints take no build_id parameter; get() still checks versioned responses.
 const stats = useLoader(signal => get<Stats>('/stats', {}, { signal, pinBuild: false }))
-const health = useLoader(signal => get<Health>('/health', {}, { signal, pinBuild: false, acceptStatus: [503] }))
+const health = useHealth()
 const datasets = useLoader(signal => get<DatasetPage>('/datasets', {}, { signal }))
 onMounted(() => { void stats.load(); void health.load(); void datasets.load() })
 setTitle('数据统计')

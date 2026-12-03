@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { type ApiError, get, toApiError, useLoader } from '../api/client'
+import { get, useLoader } from '../api/client'
 import type { GraphPage, RelationPage } from '../api/types'
 import {
   CANVAS_LIMITS, type Canvas, edgeRows, emptyCanvas, expansionText, type Merge, mergeHop, mergePaths, relationStyles,
   typeStyles, usageText,
 } from '../graph'
-import { label, number, refocusHeading, relationNames, relationSections, roleNames, setTitle, typeNames } from '../labels'
+import {
+  edgePropertyNames, formatEdgeProperty, label, number, refocusHeading, relationNames, relationSections, setTitle,
+  typeNames,
+} from '../labels'
 import EvidenceLinks from '../components/EvidenceLinks.vue'
 import GraphCanvas, { type Selection } from '../components/GraphCanvas.vue'
 import StateView from '../components/StateView.vue'
@@ -27,6 +30,8 @@ const relations = computed(() => {
 
 const { data, error, loading, load } = useLoader(signal =>
   get<GraphPage>('/graph', { center: props.id, relation: relations.value }, { signal }))
+const expansion = useLoader((signal, id: string) =>
+  get<GraphPage>('/graph', { center: id, relation: relations.value }, { signal }))
 onMounted(load)
 watch(relations, load)
 setTitle('关系图谱')
@@ -34,26 +39,22 @@ setTitle('关系图谱')
 const canvas = shallowRef<Canvas>(emptyCanvas())
 const selected = ref<Selection>(null)
 const limitHit = ref<{ id: string; label: string; nodes: number; edges: number } | null>(null)
-const expandError = shallowRef<ApiError | null>(null)
 const expanding = ref<string | null>(null)
 const lastExpansion = ref<string | null>(null)
 const canvasRef = ref<InstanceType<typeof GraphCanvas> | null>(null)
-
-let controller: AbortController | undefined
-onBeforeUnmount(() => controller?.abort())
 
 const center = computed(() => data.value?.nodes[0] ?? null)
 function reset() {
   const page = data.value
   if (!page) return
-  controller?.abort()  // a pending expansion belongs to the canvas being replaced
+  expansion.cancel()  // a pending expansion belongs to the canvas being replaced
+  expansion.error.value = null
   expanding.value = null
   const merged = mergeHop(emptyCanvas(), page)
   canvas.value = merged.ok ? merged.canvas : emptyCanvas()
   selected.value = { kind: 'node', id: page.center }
   lastExpansion.value = page.center
   limitHit.value = null
-  expandError.value = null
 }
 watch(data, page => {
   if (!page) return
@@ -75,20 +76,15 @@ function apply(merge: Merge, id: string, name: string) {
 // spec §6.4: clicking a node requests its one-hop neighborhood and merges the result by ID.
 async function expand(id: string) {
   selected.value = { kind: 'node', id }
-  if (canvas.value.expanded.has(id) || expanding.value === id) return
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
+  if (canvas.value.expanded.has(id) || (expansion.loading.value && expanding.value === id)) return
   expanding.value = id
-  expandError.value = null
-  try {
-    const page = await get<GraphPage>('/graph', { center: id, relation: relations.value }, { signal: current.signal })
-    if (apply(mergeHop(canvas.value, page), id, page.nodes[0].label)) lastExpansion.value = id
-  } catch (e) {
-    if (!current.signal.aborted) expandError.value = toApiError(e)
-  } finally {
-    if (controller === current) expanding.value = null
+  const page = await expansion.load(id)
+  if (!page) {
+    if (!expansion.loading.value) expanding.value = null
+    return
   }
+  expanding.value = null
+  if (apply(mergeHop(canvas.value, page), id, page.nodes[0].label)) lastExpansion.value = id
 }
 
 function showPaths(page: RelationPage) {
@@ -111,13 +107,10 @@ const counts = computed(() => (data.value?.relation_counts ?? []).reduce<Record<
 const filterOptions = computed(() => RELATIONS.filter(r => counts.value[r] || relations.value.includes(r)))
 const lastText = computed(() => {
   const id = lastExpansion.value
-  const expansion = id ? canvas.value.expanded.get(id) : undefined
-  return id && expansion ? `「${nodeName(id)}」${expansionText(expansion)}` : ''
+  const exp = id ? canvas.value.expanded.get(id) : undefined
+  return id && exp ? `「${nodeName(id)}」${expansionText(exp)}` : ''
 })
 const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).join(' ')
-const edgeProperty = (value: unknown, key: string) => key === 'role' ? label(roleNames, String(value))
-  : key === 'position' && typeof value === 'number' ? String(value + 1) : String(value)
-const propertyNames: Record<string, string> = { role: '君臣佐使', position: '组成位置', dosage_raw: '剂量原文' }
 </script>
 
 <template>
@@ -153,7 +146,7 @@ const propertyNames: Record<string, string> = { role: '君臣佐使', position: 
           <RouterLink class="ghost-button" :to="graphLink(limitHit.id)">以「{{ limitHit.label }}」为中心</RouterLink>
         </span>
       </div>
-      <p v-if="expandError" class="error" role="alert">展开失败：{{ expandError.message }}</p>
+      <p v-if="expansion.error.value && expansion.error.value.status !== 409" class="error" role="alert">展开失败：{{ expansion.error.value.message }}</p>
 
       <div class="graph-layout">
         <div class="graph-stage">
@@ -188,7 +181,7 @@ const propertyNames: Record<string, string> = { role: '君臣佐使', position: 
             </p>
             <dl v-if="Object.keys(selectedEdge.properties).length" class="attr-dl">
               <template v-for="(value, key) in selectedEdge.properties" :key="key">
-                <dt>{{ propertyNames[key] ?? key }}</dt><dd>{{ edgeProperty(value, String(key)) }}</dd>
+                <dt>{{ edgePropertyNames[key] ?? key }}</dt><dd>{{ formatEdgeProperty(String(key), value) }}</dd>
               </template>
             </dl>
             <p v-if="selectedEdge.quality_state === 'conflicting'" class="conflict block">⚠ 来源记载不一致：缺失的字段在不同来源中取值不同，请查看证据。</p>
@@ -230,7 +223,7 @@ const propertyNames: Record<string, string> = { role: '君臣佐使', position: 
             <tbody>
               <tr v-for="row in rows" :key="row.edge.id" :class="{ conflicting: row.edge.quality_state === 'conflicting', selected: selected?.id === row.edge.id }">
                 <td><button type="button" class="text-button node-button" :aria-pressed="selected?.id === row.edge.source_id" @click="expand(row.edge.source_id)">{{ row.source?.label }}</button></td>
-                <td><button type="button" class="text-button node-button" @click="selected = { kind: 'edge', id: row.edge.id }">
+                <td><button type="button" class="text-button node-button" :aria-pressed="selected?.id === row.edge.id" @click="selected = { kind: 'edge', id: row.edge.id }">
                   <span class="legend-dot" :style="{ background: relationStyles[row.edge.relation]?.color }" aria-hidden="true"></span>{{ label(relationNames, row.edge.relation) }}<span v-if="row.edge.quality_state === 'conflicting'" class="conflict"> ⚠</span>
                 </button></td>
                 <td><button type="button" class="text-button node-button" :aria-pressed="selected?.id === row.edge.target_id" @click="expand(row.edge.target_id)">{{ row.target?.label }}</button></td>
