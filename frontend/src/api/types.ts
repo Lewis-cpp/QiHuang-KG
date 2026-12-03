@@ -2,14 +2,56 @@
 
 export type Direction = 'in' | 'out'
 
-export interface Node { id: string; type: string; label: string }
+export type DatasetId = 'bencaodian' | 'tcm-mkg'
+
+export type EntityType =
+  | 'herb'
+  | 'formula'
+  | 'pattern'
+  | 'text'
+  | 'tcm_term'
+  | 'patent_medicine'
+  | 'herbal_piece'
+  | 'icd11_code'
+  | 'medicinal_property'
+
+export type RelationType =
+  | 'CONTAINS'
+  | 'ASSOCIATED_WITH_PATTERN'
+  | 'CITED_IN'
+  | 'HAS_HERBAL_PIECE'
+  | 'ASSOCIATED_WITH_TERM'
+  | 'MAPPED_TO_ICD11'
+  | 'HAS_MEDICINAL_PROPERTY'
+
+export type EvidenceKind =
+  | 'curated'
+  | 'source_quote'
+  | 'bibliographic'
+  | 'auto_extracted'
+  | 'rule_inferred'
+
+export type ReviewStatus = 'editor_reviewed' | 'draft' | 'needs_review' | 'unknown'
+
+export type QualityState = 'consistent' | 'conflicting'
+
+export type QueryTemplate =
+  | 'formula_herbs'
+  | 'herb_formulas'
+  | 'formula_patterns'
+  | 'herb_patterns_via_formula'
+  | 'patent_medicine_pieces'
+  | 'piece_patent_medicines'
+  | 'piece_properties'
+
+export interface Node { id: string; type: EntityType; label: string }
 
 export interface Match { field: 'name' | 'alias'; text: string }
 
 export interface EntityHit extends Node {
-  dataset_id: string
+  dataset_id: DatasetId
   category: string | null
-  review_status: string
+  review_status: ReviewStatus
   match: Match | null
 }
 
@@ -17,16 +59,20 @@ export interface EntityPage { items: EntityHit[]; total: number; limit: number; 
 
 export interface Alias { name: string; source_record_id: string; field_path: string }
 
-export interface RelationSummary { relation: string; direction: Direction; count: number }
+export interface RelationSummary { relation: RelationType; direction: Direction; count: number }
 
-export interface EvidencePreview { id: string; kind: string; field_path: string; excerpt: string | null }
+export interface EvidencePreview { id: string; kind: EvidenceKind; field_path: string; excerpt: string | null }
 
 export interface EvidenceItem extends EvidencePreview { source_record_id: string }
 
+export interface DatasetSummary { id: DatasetId; title: string }
+
+export interface DatasetVersion extends DatasetSummary { version_label: string }
+
 export interface EntityDetail extends Node {
-  dataset: { id: string; title: string }
+  dataset: DatasetSummary
   category: string | null
-  review_status: string
+  review_status: ReviewStatus
   review_status_raw: string | null
   source_record_id: string
   attributes: Record<string, unknown>
@@ -42,9 +88,9 @@ export interface EvidencePage { items: EvidenceItem[]; total: number; limit: num
 
 export interface NeighborEdge {
   id: string
-  relation: string
+  relation: RelationType
   properties: Record<string, unknown>
-  quality_state: string
+  quality_state: QualityState
   evidence_ids: string[]
 }
 
@@ -52,7 +98,7 @@ export interface NeighborItem { edge: NeighborEdge; neighbor: Node & { category:
 
 export interface NeighborPage {
   entity_id: string
-  relation: string
+  relation: RelationType
   direction: Direction
   items: NeighborItem[]
   total: number
@@ -61,10 +107,7 @@ export interface NeighborPage {
   build_id: string
 }
 
-export interface Dataset {
-  id: string
-  title: string
-  version_label: string
+export interface Dataset extends DatasetVersion {
   source_url: string
   license_statement: string
   attribution: string
@@ -76,7 +119,7 @@ export interface DatasetPage { items: DatasetEntry[]; total: number; build_id: s
 
 export interface SourceRecord {
   id: string
-  dataset_id: string
+  dataset_id: DatasetId
   filename: string
   record_key: string
   record_locator: string
@@ -88,7 +131,7 @@ export interface SourceRecord {
 export interface EvidenceDetail extends EvidencePreview {
   target:
     | { kind: 'entity'; entity: Node }
-    | { kind: 'edge'; edge: { id: string; relation: string; source: Node; target: Node } }
+    | { kind: 'edge'; edge: { id: string; relation: RelationType; source: Node; target: Node } }
   raw_value: unknown
   source_record: SourceRecord
   dataset: Dataset
@@ -103,24 +146,38 @@ export interface Stats {
   evidence: number
   entity_types: Record<string, number>
   relations: Record<string, number>
+  datasets: DatasetVersion[]
 }
 
-export interface Service { status: string; message?: string; projection?: string; version?: string; engine?: string }
+export interface Service {
+  status: string
+  code?: string | null
+  message?: string | null
+  projection?: string | null
+  version?: string | null
+  engine?: string | null
+  build_id?: string | null
+  model?: string | null
+  checked_at?: string | null
+}
 
-export interface Health { status: string; services: Record<string, Service> }
+export interface Health {
+  status: 'ready' | 'degraded' | 'unavailable'
+  services: Record<string, Service>
+}
 
 export interface RelationEdge {
   id: string
-  relation: string
+  relation: RelationType
   source_id: string
   target_id: string
   properties: Record<string, unknown>
-  quality_state: string
+  quality_state: QualityState
   evidence_ids: string[]
 }
 
 export interface RelationPage {
-  template: string
+  template: QueryTemplate
   entity_id: string
   paths: { node_ids: string[]; edge_ids: string[] }[]
   nodes: Record<string, Node>
@@ -141,7 +198,7 @@ export interface GraphPage {
   edges: RelationEdge[]
   truncated: boolean
   limits: { nodes: number; edges: number }
-  relations: string[]
+  relations: RelationType[]
   relation_counts: RelationSummary[]
   relation_counts_source: string
   graph_source: 'neo4j'
@@ -193,6 +250,6 @@ export interface AIExplanation {
   attempts: number
   model: string | null
   prompt_version: string
-  usage: { prompt_tokens?: number; completion_tokens?: number }[] | null
+  usage: ({ prompt_tokens?: number; completion_tokens?: number } | null)[]
   build_id: string
 }

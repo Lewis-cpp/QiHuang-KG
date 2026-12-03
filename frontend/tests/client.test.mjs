@@ -8,6 +8,8 @@ const server = await createServer({
 })
 after(() => server.close())
 const client = await server.ssrLoadModule('/src/api/client.ts')
+const labels = await server.ssrLoadModule('/src/labels.ts')
+const fieldLabels = await server.ssrLoadModule('/src/fieldLabels.ts')
 const BUILD_A = 'a'.repeat(64)
 const BUILD_B = 'b'.repeat(64)
 
@@ -95,4 +97,95 @@ test('post sends JSON with the pinned batch in the body and keeps model error co
   assert.equal(sent[1].url, '/api/v1/ai/query')
   assert.equal(sent[1].init.method, 'POST')
   assert.deepEqual(JSON.parse(sent[1].init.body), { question: 'x', build_id: BUILD_A })
+})
+
+test('parameterized useLoader forwards arguments, aborts superseded calls, and ignores stale results', async () => {
+  const calls = []
+  const loader = client.useLoader((signal, id) => new Promise((resolve, reject) => {
+    calls.push({ id, signal, resolve, reject })
+  }))
+
+  const first = loader.load('node-1')
+  assert.equal(loader.loading.value, true)
+  assert.equal(calls[0].id, 'node-1')
+  assert.equal(calls[0].signal.aborted, false)
+
+  const second = loader.load('node-2')
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(calls[1].id, 'node-2')
+
+  calls[0].resolve({ id: 'stale' })
+  assert.equal(await first, null)
+  assert.equal(loader.data.value, null)
+  assert.equal(loader.loading.value, true)
+
+  calls[1].resolve({ id: 'fresh' })
+  assert.deepEqual(await second, { id: 'fresh' })
+  assert.deepEqual(loader.data.value, { id: 'fresh' })
+  assert.equal(loader.loading.value, false)
+
+  const third = loader.load('node-3')
+  loader.cancel()
+  assert.equal(calls[2].signal.aborted, true)
+  assert.equal(loader.loading.value, false)
+  calls[2].reject(new Error('late error'))
+  assert.equal(await third, null)
+  assert.equal(loader.error.value, null)
+})
+
+test('useHealth tracks initial, verified, unverified, and network-failed model states accurately', async () => {
+  let responder = () => Promise.resolve(Response.json({
+    status: 'degraded',
+    services: {
+      database: { status: 'ready' },
+      neo4j: { status: 'ready', projection: 'full' },
+      model: { status: 'not_verified', message: '已配置，尚未完成真实调用验证' },
+    },
+  }))
+  mock.method(globalThis, 'fetch', () => responder())
+
+  const health = client.useHealth()
+  assert.equal(health.modelStatus.value, null)
+  assert.equal(health.modelReady.value, true)
+
+  await health.load()
+  assert.equal(health.modelStatus.value, 'not_verified')
+  assert.equal(health.modelReady.value, false)
+  assert.equal(health.modelService.value?.message, '已配置，尚未完成真实调用验证')
+
+  responder = () => Promise.resolve(Response.json({
+    status: 'ready',
+    services: {
+      database: { status: 'ready' },
+      neo4j: { status: 'ready', projection: 'full' },
+      model: { status: 'verified', message: '最近一次真实调用通过；健康检查不会调用模型' },
+    },
+  }))
+  await health.load()
+  assert.equal(health.modelStatus.value, 'verified')
+  assert.equal(health.modelReady.value, true)
+
+  responder = () => Promise.reject(new TypeError('Failed to fetch'))
+  await health.load()
+  assert.equal(health.data.value, null)
+  assert.equal(health.error.value?.code, 'network_error')
+  assert.equal(health.modelStatus.value, null)
+  assert.equal(health.modelReady.value, false)
+})
+
+test('vocabulary SSOT derives relationNames, covers 5 evidence kinds, and formats edge claims', () => {
+  assert.deepEqual(
+    Object.keys(labels.relationNames),
+    labels.relationSections.map(s => s.relation),
+  )
+  assert.deepEqual(
+    Object.keys(labels.evidenceKinds).sort(),
+    ['auto_extracted', 'bibliographic', 'curated', 'rule_inferred', 'source_quote'],
+  )
+  assert.equal(fieldLabels.valueLabels.category.contraindicated, '禁用')
+  assert.equal(fieldLabels.valueLabels.category.avoid, '忌用')
+  assert.equal(fieldLabels.valueLabels.category.caution, '慎用')
+  assert.equal(labels.formatEdgeProperty('role', 'jun'), '君')
+  assert.equal(labels.formatEdgeProperty('position', 0), '1')
+  assert.equal(labels.formatPosition(0, 'target_id_order'), '—')
 })

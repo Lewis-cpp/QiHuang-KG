@@ -1,3 +1,4 @@
+import type { EntityType } from './api/types'
 import { collapsedFields, fieldLabels, hiddenFields, safetyFields, subKeyLabels } from './fieldLabels'
 
 export interface AttributeRow { key: string; label: string; value: unknown; secondary?: unknown; missing: boolean }
@@ -22,7 +23,7 @@ export function objectRows(object: Record<string, unknown>, labels: Record<strin
 
 export interface AttributeSections { main: AttributeRow[]; safety: AttributeRow[]; collapsed: AttributeRow[]; other: AttributeRow[] }
 
-export function attributeSections(type: string, attributes: Record<string, unknown>): AttributeSections {
+export function attributeSections(type: EntityType | string, attributes: Record<string, unknown>): AttributeSections {
   const used = new Set(hiddenFields)
   const row = (key: string, label: string): AttributeRow => {
     const sibling = englishSibling(key)
