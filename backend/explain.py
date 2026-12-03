@@ -78,13 +78,8 @@ def composition_text(label, properties, role):
     return f'{label}：' + '；'.join(parts)
 
 
-def evidence_by_edge(c, edge_ids):
-    grouped = {edge_id: [] for edge_id in edge_ids}
-    if edge_ids:
-        c.execute('SELECT id,edge_id FROM evidence WHERE edge_id=ANY(%s) ORDER BY id', (edge_ids,))
-        for row in c.fetchall():
-            grouped[row['edge_id']].append(row['id'])
-    return grouped
+def composition_role(row):
+    return None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(row['properties'].get('role'))
 
 
 def gather(entity_id, build_id=None):
@@ -95,21 +90,11 @@ def gather(entity_id, build_id=None):
         if entity['type'] != 'formula':
             raise services.ServiceError('unsupported_entity_type', '只有方剂支持生成 AI 解释')
         attributes = json.loads(entity['attributes_json'])
-        materials = []
+        materials = [material('M1', 'attributes', attributes_text(attributes),
+                              queries.entity_evidence_ids(c, entity_id))]
 
-        c.execute('SELECT id FROM evidence WHERE entity_id=%s ORDER BY id', (entity_id,))
-        materials.append(material('M1', 'attributes', attributes_text(attributes),
-                                  [row['id'] for row in c.fetchall()]))
-
-        c.execute("SELECT e.id AS edge_id, e.quality_state, e.properties_json AS e0_properties_json, "
-                  'n.id AS n0_id, n.label AS n0_label FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='CONTAINS'", (entity_id,))
-        composition = [{**row, 'e0_properties': json.loads(row['e0_properties_json'])} for row in c.fetchall()]
-        composition.sort(key=queries.position_key)
-        c.execute("SELECT e.id AS edge_id, n.label FROM edge e JOIN entity n ON n.id=e.target_id "
-                  "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' "
-                  'ORDER BY n.label COLLATE "C", n.id', (entity_id,))
-        patterns = c.fetchall()
+        composition = queries.formula_composition(c, entity_id)
+        patterns = queries.formula_patterns(c, entity_id)
         c.execute("SELECT e.id AS edge_id, n.label, n.attributes_json AS cited_attributes FROM edge e "
                   'JOIN entity n ON n.id=e.target_id WHERE e.source_id=%s AND e.relation=\'CITED_IN\' '
                   'ORDER BY n.label COLLATE "C", n.id', (entity_id,))
@@ -117,14 +102,14 @@ def gather(entity_id, build_id=None):
 
         edge_ids = [row['edge_id'] for row in composition] + [row['edge_id'] for row in patterns]
         edge_ids += [row['edge_id'] for row in sources]
-        evidence = evidence_by_edge(c, edge_ids)
+        evidence = queries.edge_evidence(c, edge_ids)
         for row in composition:
-            properties = row['e0_properties']
-            role = None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(properties.get('role'))
+            properties = row['properties']
+            role = composition_role(row)
             materials.append(material(
                 f'M{len(materials) + 1}', 'composition',
-                composition_text(row['n0_label'], properties, role), evidence[row['edge_id']],
-                herb_id=row['n0_id'], herb=row['n0_label'], role=role,
+                composition_text(row['label'], properties, role), evidence[row['edge_id']],
+                herb_id=row['id'], herb=row['label'], role=role,
                 dosage_raw=properties.get('dosage_raw'), conflicting=row['quality_state'] == 'conflicting'))
         for row in patterns:
             materials.append(material(f'M{len(materials) + 1}', 'pattern', f'关联证候：{row["label"]}',
@@ -134,7 +119,7 @@ def gather(entity_id, build_id=None):
             text = f'出处：《{row["label"]}》' + (f'，{dynasty}' if dynasty else '')
             materials.append(material(f'M{len(materials) + 1}', 'source', text, evidence[row['edge_id']]))
 
-        herb_ids = [row['n0_id'] for row in composition]
+        herb_ids = [row['id'] for row in composition]
         c.execute('SELECT entity_id,name FROM alias WHERE entity_id=ANY(%s)', (herb_ids,))
         herb_aliases = {}
         for row in c.fetchall():
@@ -161,11 +146,11 @@ def vocabularies(c, materials, composition, herb_aliases):
 
     name_info, allowed = {}, set()
     for row in composition:
-        label = row['n0_label']
-        role = None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(row['e0_properties'].get('role'))
-        dosage = normalize_dosage(row['e0_properties'].get('dosage_raw') or '')
+        label = row['label']
+        role = composition_role(row)
+        dosage = normalize_dosage(row['properties'].get('dosage_raw') or '')
         info = dict(role=role, dosage=dosage or None)
-        for name in [label] + [n for n in herb_aliases.get(row['n0_id'], []) if len(n) >= 2]:
+        for name in [label] + [n for n in herb_aliases.get(row['id'], []) if len(n) >= 2]:
             name_info[name] = info
             allowed.add(name)
     # A dictionary name that appears verbatim in any material text is source-supported (m4b-spec §6.2).

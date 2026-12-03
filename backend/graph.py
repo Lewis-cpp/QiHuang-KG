@@ -78,7 +78,8 @@ def neighborhood(center, relations=None, build_id=None):
     Smaller relation types come first so a large one cannot crowd them out; the walk stops at the first
     candidate that would exceed a limit, so the result is always a prefix of this order.
     """
-    build = services.selected(build_id)['build_id']
+    settings = services.selected(build_id)
+    build = settings['build_id']
     with services.graph() as session:
         require_projection(session, build)
         center_node = require_node(session, build, center)
@@ -99,7 +100,7 @@ def neighborhood(center, relations=None, build_id=None):
         counts = queries.relation_summary(c, center)
     return dict(center=center, nodes=list(nodes.values()), edges=edges, truncated=truncated, limits=LIMITS,
                 relations=list(relations or []), relation_counts=counts,
-                relation_counts_source=services.application()['database_engine'], graph_source='neo4j', build_id=build)
+                relation_counts_source=settings['database_engine'], graph_source='neo4j', build_id=build)
 
 
 # Fixed two-hop Cypher per template; the relational twin lives in queries.TEMPLATES.

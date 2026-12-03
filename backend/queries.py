@@ -29,6 +29,11 @@ def evidence_page(c, entity_id, limit, offset):
     return dict(items=c.fetchall(), total=total, limit=limit, offset=offset)
 
 
+def entity_evidence_ids(c, entity_id):
+    c.execute('SELECT id FROM evidence WHERE entity_id=%s ORDER BY ' + EVIDENCE_ORDER, (entity_id,))
+    return [row['id'] for row in c.fetchall()]
+
+
 def relation_summary(c, entity_id):
     c.execute('SELECT relation,direction,count FROM v_entity_relation_summary WHERE entity_id=%s '
               'ORDER BY relation COLLATE "C",direction COLLATE "C"', (entity_id,))
@@ -154,9 +159,12 @@ def path_order(hops):
     return ', '.join(keys)
 
 
+def composition_order_key(position, label, entity_id):
+    return (position is None, position, label, entity_id)
+
+
 def position_key(row):
-    position = row['e0_properties'].get('position')
-    return (position is None, position, row['n0_label'], row['n0_id'])
+    return composition_order_key(row['e0_properties'].get('position'), row['n0_label'], row['n0_id'])
 
 
 def fetch_paths(c, entity_id, hops, limit, offset):
@@ -263,25 +271,37 @@ def picked(entity, fields):
     return {key: attributes[key] for key in fields if attributes.get(key) not in (None, '', [], {})}
 
 
+def formula_composition(c, entity_id):
+    c.execute(
+        "SELECT e.id AS edge_id, e.quality_state, e.properties_json, n.id, n.label, n.attributes_json "
+        "FROM edge e JOIN entity n ON n.id=e.target_id WHERE e.source_id=%s AND e.relation='CONTAINS'",
+        (entity_id,),
+    )
+    rows = [dict(row, properties=json.loads(row.pop('properties_json'))) for row in c.fetchall()]
+    rows.sort(key=lambda r: composition_order_key(r['properties'].get('position'), r['label'], r['id']))
+    return rows
+
+
+def formula_patterns(c, entity_id):
+    c.execute(
+        "SELECT e.id AS edge_id, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id "
+        "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' ORDER BY n.label COLLATE \"C\", n.id",
+        (entity_id,),
+    )
+    return c.fetchall()
+
+
 def formula_notes(entity_id, build_id=None):
     """Symptoms of the formula's linked patterns and the source safety text of its herbs."""
     with services.relational(build_id) as c:
         build = current_build(c)
         if require_entity(c, entity_id)['type'] != 'formula':
             raise services.ServiceError('unsupported_entity_type', '该实体类型不适用于方剂提示')
-        c.execute('SELECT e.id AS edge_id, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' ORDER BY n.label COLLATE \"C\", n.id",
-                  (entity_id,))
-        pattern_rows = c.fetchall()
+        pattern_rows = formula_patterns(c, entity_id)
         evidence_ids = edge_evidence(c, [row['edge_id'] for row in pattern_rows])
         patterns = [dict(id=row['id'], label=row['label'], fields=picked(row, PATTERN_NOTE_FIELDS),
                          evidence_ids=evidence_ids[row['edge_id']]) for row in pattern_rows]
-        c.execute('SELECT e.properties_json, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='CONTAINS'", (entity_id,))
-        herb_rows = c.fetchall()
-    for row in herb_rows:
-        row['e0_properties'], row['n0_label'], row['n0_id'] = json.loads(row['properties_json']), row['label'], row['id']
-    herb_rows.sort(key=position_key)
+        herb_rows = formula_composition(c, entity_id)
     herbs = [dict(id=row['id'], label=row['label'], fields=picked(row, HERB_NOTE_FIELDS)) for row in herb_rows]
     return dict(entity_id=entity_id, patterns=patterns, herbs=herbs, build_id=build)
 

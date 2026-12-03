@@ -26,16 +26,23 @@ ERROR_STATUS = {
 }
 
 
+CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout",
+                "sslmode", "sslrootcert", "sslcert", "sslkey")
+
+
 class ServiceError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
 
 
+def config_dir():
+    return Path(os.environ.get("QIHUANG_CONFIG_DIR", ROOT / "config"))
+
+
 def config(name):
-    folder = Path(os.environ.get("QIHUANG_CONFIG_DIR", ROOT / "config"))
     try:
-        data = json.loads((folder / f"{name}.json").read_text())
+        data = json.loads((config_dir() / f"{name}.json").read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError()
         return data
@@ -61,11 +68,14 @@ def selected(build_id):
 
 
 @contextmanager
-def relational(build_id=None):
-    settings = selected(build_id)
+def relational(build_id=None, *, _settings=None):
+    settings = _settings or selected(build_id)
     # The application uses the read-only role; the import account is reserved for scripts.
-    params = config(settings["database_engine"] + "_reader")
-    params["connect_timeout"] = 3
+    reader_name = settings["database_engine"] + "_reader"
+    raw = config(reader_name)
+    if not {"host", "port", "dbname", "user"} <= raw.keys() or raw.keys() - set(CONNECT_KEYS):
+        raise ServiceError(f"{reader_name}_not_configured", f"{reader_name} 配置缺失或格式不正确")
+    params = {**raw, "connect_timeout": 3}
     # shortcut: one connection per request; add a pool when measured concurrency requires it.
     try:
         db = psycopg2.connect(**params)
@@ -102,23 +112,25 @@ def graph():
 
 
 def database_health():
-    with relational() as c:
+    settings = selected(None)
+    with relational(_settings=settings) as c:
         c.execute("SELECT version() AS version")
         version = c.fetchone()["version"]
-    return dict(status="ready", engine=application()["database_engine"], version=version,
-                build_id=application()["build_id"])
+        c.execute("SELECT id FROM build")
+        build = c.fetchone()["id"]
+    return dict(status="ready", engine=settings["database_engine"], version=version, build_id=build)
 
 
 def graph_health():
+    build = application()["build_id"]
     with graph() as session:
         version = session.run("CALL dbms.components() YIELD versions RETURN versions[0] AS version").single()["version"]
         scopes = {row["scope"] for row in session.run(
             "MATCH (p:Projection {build_id:$build, complete:true}) WHERE p.scope IN ['full','bootstrap'] "
-            "RETURN p.scope AS scope", build=application()["build_id"])}
+            "RETURN p.scope AS scope", build=build)}
     # A complete full projection (M3) takes precedence; the bootstrap sample remains the fallback.
     projection = "full" if "full" in scopes else "sample" if "bootstrap" in scopes else "not_ready"
-    return dict(status="ready", version=version, projection=projection,
-                build_id=application()["build_id"] if scopes else None)
+    return dict(status="ready", version=version, projection=projection, build_id=build if scopes else None)
 
 
 def stats():
@@ -140,16 +152,23 @@ def stats():
 
 def sample_source():
     with relational() as c:
+        c.execute("SELECT id FROM build")
+        build = c.fetchone()["id"]
         c.execute("SELECT id,source_id,relation,target_id FROM edge WHERE source_id=%s "
                   "AND relation IN ('CONTAINS','ASSOCIATED_WITH_PATTERN') ORDER BY id", (SAMPLE_FORMULA,))
         edges = c.fetchall()
         ids = [SAMPLE_FORMULA] + [e["target_id"] for e in edges]
         c.execute("SELECT id,label,type FROM entity WHERE id=ANY(%s) ORDER BY id", (ids,))
         nodes = c.fetchall()
+        grouped = {edge["id"]: [] for edge in edges}
+        if grouped:
+            c.execute("SELECT id,edge_id FROM evidence WHERE edge_id=ANY(%s) ORDER BY " + vocab.EVIDENCE_ORDER,
+                      (list(grouped),))
+            for row in c.fetchall():
+                grouped[row["edge_id"]].append(row["id"])
         for edge in edges:
-            c.execute("SELECT id FROM evidence WHERE edge_id=%s ORDER BY id", (edge["id"],))
-            edge["evidence_ids"] = [r["id"] for r in c.fetchall()]
-    return dict(nodes=nodes, edges=edges, build_id=application()["build_id"], scope="bootstrap")
+            edge["evidence_ids"] = grouped[edge["id"]]
+    return dict(nodes=nodes, edges=edges, build_id=build, scope="bootstrap")
 
 
 def sample_graph():
@@ -158,9 +177,11 @@ def sample_graph():
         marker = session.run("MATCH (p:Projection {scope:'bootstrap',build_id:$build,complete:true}) RETURN p", build=build).single()
         if not marker:
             raise ServiceError("projection_not_ready", "当前批次的样例图尚未构建")
-        nodes = session.run("MATCH (n:Entity {build_id:$build,scope:'bootstrap'}) "
-                            "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=build).data()
+        nodes = session.run(
+            "MATCH (n:Entity {build_id:$build}) "
+            "WHERE n.scope='bootstrap' OR EXISTS { (n)-[:LINK {build_id:$build,scope:'bootstrap'}]-(:Entity {build_id:$build}) } "
+            "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=build).data()
         edges = session.run("MATCH (s:Entity {build_id:$build})-[r:LINK {build_id:$build,scope:'bootstrap'}]->(t:Entity) "
-                            "RETURN r.id AS id,s.id AS source_id,t.id AS target_id,r.relation AS relation," 
+                            "RETURN r.id AS id,s.id AS source_id,t.id AS target_id,r.relation AS relation,"
                             "r.evidence_ids AS evidence_ids ORDER BY id", build=build).data()
     return dict(nodes=nodes, edges=edges, build_id=build, scope="bootstrap")
