@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend import model_client, queries, services
+from backend import model_client, queries, services, vocab
 
 EXPLAIN_PROMPT = 'explain_v1'
 EXPLAIN_SYSTEM = (Path(__file__).parent / 'prompts' / f'{EXPLAIN_PROMPT}.md').read_text(encoding='utf-8')
@@ -21,7 +21,7 @@ MAX_CITATIONS = 5
 MAX_INSUFFICIENT = 5
 MAX_INSUFFICIENT_CHARS = 60
 
-ROLE_ZH = {'jun': '君', 'chen': '臣', 'zuo': '佐', 'shi': '使'}
+ROLE_ZH = vocab.ROLE_ZH
 KIND_ZH = {'attributes': '属性', 'composition': '组成', 'pattern': '关联证候', 'source': '出处'}
 CLAUSE_SPLIT = re.compile(r'[，。；：！？,;:]')
 # 为君/作臣 prefix or 君药/佐以 suffix; 使 in 使脾气健运 is a verb, not a marker (m4b-spec §6.2).
@@ -140,9 +140,9 @@ def gather(entity_id, build_id=None):
         for row in c.fetchall():
             herb_aliases.setdefault(row['entity_id'], []).append(row['name'])
         # The lexicon is only usable inside this transaction; everything else is plain Python data.
-        vocab = vocabularies(c, materials, composition, herb_aliases)
+        lexicon_bundle = vocabularies(c, materials, composition, herb_aliases)
 
-    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **vocab)
+    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **lexicon_bundle)
 
 
 def vocabularies(c, materials, composition, herb_aliases):

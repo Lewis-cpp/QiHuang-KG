@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from backend import ai, explain, graph, model_client, queries, schemas, services
+from backend import ai, explain, graph, model_client, queries, schemas, services, vocab
 
 app = FastAPI(title="QiHuang-KG", version="0.3.0", description="中医药知识检索与学习 · 详情、来源证据与图谱",
               responses={status: {"model": schemas.ErrorResponse} for status in (404, 409, 422, 500, 502, 503)})
@@ -46,10 +46,10 @@ async def unexpected_errors(request, call_next):
         return service_error(request, services.ServiceError("internal_error", "服务暂时无法处理请求"))
 
 
-ENTITY_PATTERN = schemas.ENTITY_PATTERN  # one definition guards path parameters and AI request bodies alike
+ENTITY_PATTERN = vocab.ENTITY_PATTERN  # one definition guards path parameters and AI request bodies alike
 EntityID = Annotated[str, Path(pattern=ENTITY_PATTERN, description="来源:实体类型:键")]
-EvidenceID = Annotated[str, Path(pattern=r"^evidence:[a-f0-9]{64}$", description="证据的稳定 ID")]
-BuildID = Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$", description="可选发布批次，不一致时返回 409")]
+EvidenceID = Annotated[str, Path(pattern=vocab.EVIDENCE_ID_PATTERN, description="证据的稳定 ID")]
+BuildID = Annotated[str | None, Query(pattern=vocab.BUILD_ID_PATTERN, description="可选发布批次，不一致时返回 409")]
 Limit = Annotated[int, Query(ge=1, le=50, description="每页条数")]
 Offset = Annotated[int, Query(ge=0, le=10000, description="跳过的条数")]
 
@@ -87,9 +87,9 @@ def stats():
 @app.get("/api/v1/entities", response_model=schemas.EntityPage, summary="实体检索与类型目录")
 def entities(q: Annotated[str, Query(max_length=100, description="名称或别名；为空时按类型目录返回")] = "",
              type: Annotated[str | None, Query(description="实体类型")] = None,
-             dataset: Annotated[Literal['bencaodian', 'tcm-mkg'] | None, Query(description="来源数据集")] = None,
+             dataset: Annotated[Literal[vocab.DATASETS] | None, Query(description="来源数据集")] = None,
              limit: Limit = 20, offset: Offset = 0, build_id: BuildID = None):
-    if type is not None and type not in services.TYPES:
+    if type is not None and type not in vocab.TYPES:
         raise services.ServiceError("invalid_type", "不支持的实体类型")
     return queries.search_entities(q, type, dataset, limit, offset, build_id)
 
@@ -101,7 +101,7 @@ def sample_graph():
 
 @app.get("/api/v1/graph", response_model=schemas.GraphPage, summary="图数据库中的一跳邻域")
 def graph_neighborhood(center: Annotated[str, Query(pattern=ENTITY_PATTERN, description="中心实体 ID")],
-                       relation: Annotated[list[Literal[queries.RELATIONS]] | None,
+                       relation: Annotated[list[Literal[vocab.RELATIONS]] | None,
                                            Query(description="关系类型，可重复；为空时不过滤")] = None,
                        build_id: BuildID = None):
     return graph.neighborhood(center, sorted(set(relation)) if relation else None, build_id)
@@ -130,7 +130,7 @@ def evidence_detail(id: EvidenceID, build_id: BuildID = None):
 
 
 @app.get("/api/v1/entities/{id}/relations", response_model=schemas.NeighborPage, summary="按关系类型和方向分页列出邻居")
-def entity_relations(id: EntityID, relation: Annotated[Literal[queries.RELATIONS], Query(description="关系类型")],
+def entity_relations(id: EntityID, relation: Annotated[Literal[vocab.RELATIONS], Query(description="关系类型")],
                      direction: Annotated[Literal['out', 'in'], Query(description="out 为出边，in 为入边")],
                      limit: Limit = 20, offset: Offset = 0, build_id: BuildID = None):
     return queries.entity_relations(id, relation, direction, limit, offset, build_id)
@@ -148,7 +148,7 @@ def datasets(build_id: BuildID = None):
 
 
 @app.get("/api/v1/relation-queries", response_model=schemas.RelationPage, summary="固定模板的关系查询")
-def relation_query(template: Annotated[Literal[tuple(queries.TEMPLATES)], Query(description="查询模板")],
+def relation_query(template: Annotated[Literal[tuple(vocab.QUERY_TEMPLATES)], Query(description="查询模板")],
                    entity_id: Annotated[str, Query(pattern=ENTITY_PATTERN, description="起点实体 ID")],
                    limit: Limit = 20, offset: Offset = 0, build_id: BuildID = None):
     return queries.relation_query(template, entity_id, limit, offset, build_id)

@@ -11,10 +11,12 @@ from neo4j import GraphDatabase
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
+from backend import vocab
+
 ROOT = Path(__file__).resolve().parents[1]
-TYPES = ("herb", "formula", "pattern", "text", "tcm_term", "patent_medicine",
-         "herbal_piece", "icd11_code", "medicinal_property")
-SAMPLE_FORMULA = "bencaodian:formula:si_jun_zi_tang"
+TYPES = vocab.TYPES
+SAMPLE_FORMULA = vocab.SAMPLE_FORMULA
+UNAVAILABLE_ERRORS = vocab.UNAVAILABLE_ERRORS
 ERROR_STATUS = {
     "entity_not_found": 404, "evidence_not_found": 404, "not_found": 404,
     "method_not_allowed": 405,
@@ -44,8 +46,8 @@ def config(name):
 def application():
     settings = config("app")
     if (settings.get("database_engine") not in ("postgresql", "vastbase") or
-            not re.fullmatch(r"qihuang_[a-f0-9]{24}", settings.get("schema", "")) or
-            not re.fullmatch(r"[a-f0-9]{64}", settings.get("build_id", ""))):
+            not re.fullmatch(vocab.SCHEMA_PATTERN, settings.get("schema", "")) or
+            not re.fullmatch(vocab.BUILD_ID_PATTERN, settings.get("build_id", ""))):
         raise ServiceError("invalid_app_config", "数据库类型或发布批次配置无效")
     return settings
 

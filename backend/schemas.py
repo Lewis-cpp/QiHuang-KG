@@ -4,10 +4,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from backend import services
+from backend import vocab
 
 # Same shape as the path-parameter pattern in app.py, reused for AI request bodies.
-ENTITY_PATTERN = r'^(bencaodian|tcm-mkg):(' + '|'.join(services.TYPES) + r'):[A-Za-z0-9_.-]{1,160}$'
+ENTITY_PATTERN = vocab.ENTITY_PATTERN
 
 
 class ErrorDetail(BaseModel):
@@ -135,8 +135,7 @@ class RelationEdge(BaseModel):
 
 
 class RelationPage(BaseModel):
-    template: Literal['formula_herbs', 'herb_formulas', 'formula_patterns', 'herb_patterns_via_formula',
-                      'patent_medicine_pieces', 'piece_patent_medicines', 'piece_properties']
+    template: Literal[tuple(vocab.QUERY_TEMPLATES)]
     entity_id: str
     paths: list[RelationPath]
     nodes: dict[str, Node]
@@ -265,7 +264,7 @@ class AIQueryRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
     conditions: list[AICondition] | None = Field(default=None, max_length=6)
     target_type: str | None = Field(default=None, max_length=40)
-    build_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    build_id: str | None = Field(default=None, pattern=vocab.BUILD_ID_PATTERN)
 
 
 class AIConditionResult(BaseModel):
@@ -303,7 +302,7 @@ class AIQueryResult(BaseModel):
 class AIExplainRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     entity_id: Annotated[str, StringConstraints(pattern=ENTITY_PATTERN)]
-    build_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    build_id: str | None = Field(default=None, pattern=vocab.BUILD_ID_PATTERN)
 
 
 class ExplainSentence(BaseModel):

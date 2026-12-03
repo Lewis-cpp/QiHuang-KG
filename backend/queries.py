@@ -1,14 +1,10 @@
 """Read-only detail, evidence and relation queries for the selected release."""
 
 import json
-import re
-import unicodedata
 
-from backend import services
+from backend import services, vocab
 
-EVIDENCE_ORDER = """CASE kind WHEN 'source_quote' THEN 0 WHEN 'curated' THEN 1
-    WHEN 'bibliographic' THEN 2 WHEN 'auto_extracted' THEN 3 WHEN 'rule_inferred' THEN 4 END,
-    CASE WHEN field_path='' THEN 1 ELSE 0 END, field_path COLLATE "C", id"""
+EVIDENCE_ORDER = vocab.EVIDENCE_ORDER
 
 
 def current_build(c):
@@ -84,26 +80,9 @@ def entity_evidence(entity_id, limit, offset, build_id=None):
 
 def json_pointer(content, pointer):
     """Resolve an RFC 6901 pointer, rejecting invalid escapes and array indices."""
-    value = content
-    if pointer == '':
-        return value
     try:
-        if not pointer.startswith('/'):
-            raise ValueError()
-        for token in pointer[1:].split('/'):
-            if re.search(r'~(?![01])', token):
-                raise ValueError()
-            token = token.replace('~1', '/').replace('~0', '~')
-            if isinstance(value, list):
-                if not re.fullmatch(r'0|[1-9][0-9]*', token):
-                    raise ValueError()
-                value = value[int(token)]
-            elif isinstance(value, dict):
-                value = value[token]
-            else:
-                raise ValueError()
-        return value
-    except (KeyError, IndexError, ValueError, TypeError):
+        return vocab.resolve_json_pointer(content, pointer)
+    except (ValueError, TypeError):
         raise services.ServiceError('evidence_pointer_invalid', '证据定位失效，请联系数据维护人员') from None
 
 
@@ -148,18 +127,8 @@ def evidence_detail(evidence_id, build_id=None):
                 target=target, raw_value=raw_value, source_record=source, dataset=dataset, build_id=build)
 
 
-# Hops are (relation, direction) from the start entity; column names come only from this table.
-TEMPLATES = {
-    'formula_herbs': ('formula', [('CONTAINS', 'out')]),
-    'herb_formulas': ('herb', [('CONTAINS', 'in')]),
-    'formula_patterns': ('formula', [('ASSOCIATED_WITH_PATTERN', 'out')]),
-    'herb_patterns_via_formula': ('herb', [('CONTAINS', 'in'), ('ASSOCIATED_WITH_PATTERN', 'out')]),
-    'patent_medicine_pieces': ('patent_medicine', [('HAS_HERBAL_PIECE', 'out')]),
-    'piece_patent_medicines': ('herbal_piece', [('HAS_HERBAL_PIECE', 'in')]),
-    'piece_properties': ('herbal_piece', [('HAS_MEDICINAL_PROPERTY', 'out')]),
-}
-RELATIONS = ('CONTAINS', 'ASSOCIATED_WITH_PATTERN', 'CITED_IN', 'HAS_HERBAL_PIECE',
-             'ASSOCIATED_WITH_TERM', 'MAPPED_TO_ICD11', 'HAS_MEDICINAL_PROPERTY')
+TEMPLATES = vocab.QUERY_TEMPLATES
+RELATIONS = vocab.RELATIONS
 ENDS = {'out': ('source_id', 'target_id'), 'in': ('target_id', 'source_id')}
 TWO_HOP_NOTE = '该药出现在某方剂中，该方剂在来源数据中关联某证候'
 
@@ -317,8 +286,7 @@ def formula_notes(entity_id, build_id=None):
     return dict(entity_id=entity_id, patterns=patterns, herbs=herbs, build_id=build)
 
 
-def normalize_query(text):
-    return unicodedata.normalize('NFKC', text).strip().casefold()
+normalize_query = vocab.normalize_text
 
 
 def like_escape(text):

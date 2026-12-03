@@ -2,14 +2,12 @@
 
 import hashlib
 
-from backend import queries, services
+from backend import queries, services, vocab
 
 # Fixed type labels written by scripts/project_graph.py; never derived from request data.
-TYPE_LABELS = {'herb': 'Herb', 'formula': 'Formula', 'pattern': 'Pattern', 'text': 'Text', 'tcm_term': 'TcmTerm',
-               'patent_medicine': 'PatentMedicine', 'herbal_piece': 'HerbalPiece', 'icd11_code': 'Icd11Code',
-               'medicinal_property': 'MedicinalProperty'}
+TYPE_LABELS = vocab.TYPE_LABELS
 # Only display and filter fields live on graph edges; evidence text stays in the relational store.
-EDGE_PROPERTIES = ('role', 'position', 'dosage_raw')
+EDGE_PROPERTIES = vocab.EDGE_PROPERTIES
 LIMITS = dict(nodes=50, edges=100)
 NODE_FIELDS = 'id', 'type', 'label', 'category'
 
@@ -47,15 +45,21 @@ def graph_edge(edge, source_id, target_id):
                 quality_state=edge['quality_state'], evidence_ids=list(edge['evidence_ids'] or []))
 
 
-EDGE_MAP = 'r{.id,.relation,.quality_state,.evidence_ids,.role,.position,.dosage_raw}'
-ROLE_RANK = {'jun': 0, 'chen': 1, 'zuo': 2, 'shi': 3}  # CONTAINS role; other relations and conflicts rank last
+EDGE_FIELDS = '.id,.relation,.quality_state,.evidence_ids,' + ','.join(f'.{k}' for k in EDGE_PROPERTIES)
+EDGE_MAP = 'r{' + EDGE_FIELDS + '}'
+ROLE_RANK = vocab.ROLE_RANK  # CONTAINS role; other relations and conflicts rank last
+ROLE_CASE = (
+    'CASE r.role '
+    + ' '.join(f"WHEN '{role}' THEN {rank}" for role, rank in ROLE_RANK.items())
+    + f' ELSE {len(ROLE_RANK)} END'
+)
 # Per relation type: its total and its first candidates. Python re-sorts them with candidate_key below.
 ONE_HOP = ("MATCH (c:Entity {build_id:$build,id:$center}) UNWIND $relations AS relation "
            "CALL (c, relation) { MATCH (c)-[r:LINK {build_id:$build,scope:'full'}]-(:Entity {build_id:$build}) "
            "WHERE r.relation = relation RETURN count(r) AS total } "
            "CALL (c, relation) { MATCH (c)-[r:LINK {build_id:$build,scope:'full'}]-(n:Entity {build_id:$build}) "
            f"WHERE r.relation = relation WITH c, r, n, {USAGE} AS usage "
-           "ORDER BY CASE r.role WHEN 'jun' THEN 0 WHEN 'chen' THEN 1 WHEN 'zuo' THEN 2 WHEN 'shi' THEN 3 ELSE 4 END, "
+           f"ORDER BY {ROLE_CASE}, "
            "usage DESC, n.label, n.id, r.id LIMIT $limit "
            f"RETURN collect({{edge:{EDGE_MAP}, outgoing:startNode(r)=c, "
            "node:n{.id,.type,.label,.category,usage:usage}}) AS rows } "
@@ -78,7 +82,7 @@ def neighborhood(center, relations=None, build_id=None):
     with services.graph() as session:
         require_projection(session, build)
         center_node = require_node(session, build, center)
-        groups = session.run(ONE_HOP, build=build, center=center, relations=list(relations or queries.RELATIONS),
+        groups = session.run(ONE_HOP, build=build, center=center, relations=list(relations or vocab.RELATIONS),
                              limit=LIMITS['edges']).data()
     groups = sorted((g for g in groups if g['total']), key=lambda g: (g['total'], g['relation']))
     nodes, edges = {center: center_node}, []
@@ -105,8 +109,8 @@ PATH_TEMPLATES = {
         "MATCH (h:Entity {build_id:$build,id:$id})<-[a:LINK {build_id:$build,scope:'full',relation:'CONTAINS'}]-"
         "(f:Entity {build_id:$build})-[b:LINK {build_id:$build,scope:'full',relation:'ASSOCIATED_WITH_PATTERN'}]->"
         "(p:Entity {build_id:$build}) "
-        "RETURN a{.id,.relation,.quality_state,.evidence_ids,.role,.position,.dosage_raw} AS a, "
-        "b{.id,.relation,.quality_state,.evidence_ids,.role,.position,.dosage_raw} AS b, "
+        f"RETURN a{{{EDGE_FIELDS}}} AS a, "
+        f"b{{{EDGE_FIELDS}}} AS b, "
         "f{.id,.type,.label} AS f, p{.id,.type,.label} AS p"),
 }
 
