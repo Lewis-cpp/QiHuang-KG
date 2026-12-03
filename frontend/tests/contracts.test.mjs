@@ -352,3 +352,48 @@ test('EA-01/EA-02/EA-06: Vue/TS AST guards (no shadow dicts, no v-html/innerHTML
 
   assert.deepEqual(problems, [], `Frontend architectural contract violations:\n  - ${problems.join('\n  - ')}`)
 })
+
+test('style.css hygiene: zero dead class selectors, zero unused CSS tokens, and single stylesheet SSOT', async () => {
+  const stylePath = path.join(SRC_ROOT, 'style.css')
+  const indexPath = path.join(FRONTEND_ROOT, 'index.html')
+  const vueFiles = walkFiles(SRC_ROOT, ['.vue'])
+  const labels = await server.ssrLoadModule('/src/labels.ts')
+
+  // No parallel <style> blocks inside .vue components; style.css is the canonical stylesheet.
+  const vueWithStyle = vueFiles
+    .filter(f => /<style\b/i.test(fs.readFileSync(f, 'utf8')))
+    .map(f => path.relative(FRONTEND_ROOT, f))
+  assert.deepEqual(vueWithStyle, [], `Parallel <style> blocks found in .vue files: ${vueWithStyle.join(', ')}`)
+
+  let css = fs.readFileSync(stylePath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  while (/@media[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/.test(css)) {
+    css = css.replace(/@media[^{]+\{((?:[^{}]|\{[^{}]*\})*)\}/g, '$1')
+  }
+
+  const definedVars = new Set([...css.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]))
+  const usedVars = new Set([...css.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)].map(m => m[1]))
+  assert.ok(definedVars.size >= 25, 'Expected semantic CSS custom properties in :root')
+  const unusedVars = [...definedVars].filter(v => !usedVars.has(v)).sort()
+  assert.deepEqual(unusedVars, [], `Unused CSS custom properties in style.css: ${unusedVars.join(', ')}`)
+
+  const cssClasses = new Set()
+  for (const rule of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
+    for (const cls of rule[1].matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+      cssClasses.add(cls[1])
+    }
+  }
+  assert.ok(cssClasses.size >= 100, 'Expected full application class selector set in style.css')
+
+  const templateCorpus = [indexPath, ...vueFiles].map(f => fs.readFileSync(f, 'utf8')).join('\n')
+  // StatsView binds `:class="['state', s.status]"` from serviceStates keys (ready / verified / unavailable).
+  const dynamicStatusClasses = new Set(Object.keys(labels.serviceStates))
+
+  const deadClasses = [...cssClasses]
+    .filter(cls => {
+      if (dynamicStatusClasses.has(cls)) return false
+      const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return !new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`).test(templateCorpus)
+    })
+    .sort()
+  assert.deepEqual(deadClasses, [], `Dead CSS class selectors in style.css: ${deadClasses.join(', ')}`)
+})
