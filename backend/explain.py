@@ -5,6 +5,8 @@ The model call stays outside services.relational(): gather() closes its read-onl
 
 import json
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -125,13 +127,23 @@ def gather(entity_id, build_id=None):
         for row in c.fetchall():
             herb_aliases.setdefault(row['entity_id'], []).append(row['name'])
         # The lexicon is only usable inside this transaction; everything else is plain Python data.
-        lexicon_bundle = vocabularies(c, materials, composition, herb_aliases)
+        lexicon_bundle = vocabularies(c, materials, composition, herb_aliases, build)
 
     return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **lexicon_bundle)
 
 
-def vocabularies(c, materials, composition, herb_aliases):
-    """Name lexicon, formula names and the per-herb role/dosage maps used by validate()."""
+_LEXICON_LOCK = threading.Lock()
+_LEXICON_CACHE = OrderedDict()
+_LEXICON_MAXSIZE = 2
+
+
+def _static_lexicon(c, build):
+    """Build-scoped herb/piece/alias lexicon and sorted formula names; immutable per build_id."""
+    with _LEXICON_LOCK:
+        cached = _LEXICON_CACHE.get(build)
+        if cached is not None:
+            _LEXICON_CACHE.move_to_end(build)
+            return cached[0], list(cached[1])
     names = set()
     c.execute("SELECT label FROM entity WHERE type='herb'")
     names.update(row['label'] for row in c.fetchall())
@@ -141,8 +153,21 @@ def vocabularies(c, materials, composition, herb_aliases):
               "WHERE e.type IN ('herb','herbal_piece') AND length(a.name) >= 2")
     names.update(row['name'] for row in c.fetchall())
     c.execute("SELECT label FROM entity WHERE type='formula'")
-    formula_names = sorted((row['label'] for row in c.fetchall()), key=len, reverse=True)
-    lexicon = build_lexicon(names)
+    formula_names = tuple(sorted((row['label'] for row in c.fetchall()), key=len, reverse=True))
+    lexicon = {first: tuple(bucket) for first, bucket in build_lexicon(names).items()}
+    with _LEXICON_LOCK:
+        _LEXICON_CACHE[build] = (lexicon, formula_names)
+        _LEXICON_CACHE.move_to_end(build)
+        while len(_LEXICON_CACHE) > _LEXICON_MAXSIZE:
+            _LEXICON_CACHE.popitem(last=False)
+    return lexicon, list(formula_names)
+
+
+def vocabularies(c, materials, composition, herb_aliases, build=None):
+    """Name lexicon, formula names and the per-herb role/dosage maps used by validate()."""
+    if build is None:
+        build = queries.current_build(c)
+    lexicon, formula_names = _static_lexicon(c, build)
 
     name_info, allowed = {}, set()
     for row in composition:

@@ -1,13 +1,16 @@
 """Small, read-only database access functions shared by the API and environment checks."""
 
+import atexit
 import json
 import os
 import re
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2
-from neo4j import GraphDatabase
+from neo4j import GraphDatabase, READ_ACCESS, WRITE_ACCESS
+from neo4j.exceptions import DriverError, Neo4jError
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
@@ -95,19 +98,69 @@ def relational(build_id=None, *, _settings=None):
         raise ServiceError("database_unavailable", "关系数据库暂时不可用") from None
 
 
-@contextmanager
-def graph():
+_NEO4J_LOCK = threading.Lock()
+_NEO4J_DRIVER = None
+
+
+def _neo4j_settings():
     settings = config("neo4j")
+    uri, user, password = settings.get("uri"), settings.get("user"), settings.get("password")
+    database = settings.get("database", "neo4j")
+    if not all(isinstance(v, str) and v.strip() for v in (uri, user, password, database)):
+        raise ServiceError("neo4j_not_configured", "neo4j 配置缺失或格式不正确")
+    return dict(uri=uri, user=user, password=password, database=database)
+
+
+def _neo4j_driver(settings):
+    global _NEO4J_DRIVER
+    key = (settings["uri"], settings["user"], settings["password"])
+    old = None
+    with _NEO4J_LOCK:
+        if _NEO4J_DRIVER is not None and _NEO4J_DRIVER[0] == key:
+            return _NEO4J_DRIVER[1]
+        if _NEO4J_DRIVER is not None:
+            old = _NEO4J_DRIVER[1]
+            _NEO4J_DRIVER = None
+        driver = GraphDatabase.driver(
+            settings["uri"], auth=(settings["user"], settings["password"]),
+            connection_timeout=3, connection_acquisition_timeout=5,
+            max_transaction_retry_time=0,
+        )
+        _NEO4J_DRIVER = (key, driver)
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
+    return driver
+
+
+def close_graph_driver():
+    global _NEO4J_DRIVER
+    with _NEO4J_LOCK:
+        current = _NEO4J_DRIVER
+        _NEO4J_DRIVER = None
+    if current is not None:
+        try:
+            current[1].close()
+        except Exception:
+            pass
+
+
+atexit.register(close_graph_driver)
+
+
+@contextmanager
+def graph(readonly=False):
+    settings = _neo4j_settings()
+    mode = READ_ACCESS if readonly else WRITE_ACCESS
     try:
-        with GraphDatabase.driver(settings["uri"], auth=(settings["user"], settings["password"]),
-                                  connection_timeout=3, connection_acquisition_timeout=5,
-                                  max_transaction_retry_time=0) as driver:
-            driver.verify_connectivity()
-            with driver.session(database=settings.get("database", "neo4j")) as session:
-                yield session
+        driver = _neo4j_driver(settings)
+        with driver.session(database=settings["database"], default_access_mode=mode) as session:
+            yield session
     except ServiceError:
         raise
-    except Exception:
+    except (Neo4jError, DriverError, OSError):
         raise ServiceError("neo4j_unavailable", "图数据库暂时不可用") from None
 
 
@@ -123,7 +176,7 @@ def database_health():
 
 def graph_health():
     build = application()["build_id"]
-    with graph() as session:
+    with graph(readonly=True) as session:
         version = session.run("CALL dbms.components() YIELD versions RETURN versions[0] AS version").single()["version"]
         scopes = {row["scope"] for row in session.run(
             "MATCH (p:Projection {build_id:$build, complete:true}) WHERE p.scope IN ['full','bootstrap'] "
@@ -173,7 +226,7 @@ def sample_source():
 
 def sample_graph():
     build = application()["build_id"]
-    with graph() as session:
+    with graph(readonly=True) as session:
         marker = session.run("MATCH (p:Projection {scope:'bootstrap',build_id:$build,complete:true}) RETURN p", build=build).single()
         if not marker:
             raise ServiceError("projection_not_ready", "当前批次的样例图尚未构建")

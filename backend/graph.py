@@ -80,7 +80,7 @@ def neighborhood(center, relations=None, build_id=None):
     """
     settings = services.selected(build_id)
     build = settings['build_id']
-    with services.graph() as session:
+    with services.graph(readonly=True) as session:
         require_projection(session, build)
         center_node = require_node(session, build, center)
         groups = session.run(ONE_HOP, build=build, center=center, relations=list(relations or vocab.RELATIONS),
@@ -120,7 +120,7 @@ def paths(template, entity_id, limit, offset, build_id=None):
     """Two-hop paths read from Neo4j only, shaped like GET /relation-queries (spec §4.5)."""
     expected, cypher = PATH_TEMPLATES[template]
     build = services.selected(build_id)['build_id']
-    with services.graph() as session:
+    with services.graph(readonly=True) as session:
         require_projection(session, build)
         start = require_node(session, build, entity_id)
         if start['type'] != expected:
