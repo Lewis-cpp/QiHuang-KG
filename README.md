@@ -6,7 +6,7 @@
 数据包含 20,374 个实体、179,502 条关系和 291,308 条证据。
 Vastbase 的导入与连接入口已准备，尚待真实实例验证。
 
-`main` 只保留运行所需代码、数据、配置示例和本说明。完整开发文档、测试、评测及验收记录保留在 `feat/m7-delivery` 分支。
+`main` 保留可运行应用、核心数据、配置示例、评测集、自动化测试与架构治理套件。完整开发设计文档、里程碑验收报告、截图及评测记录保留在 `feat/m7-delivery` 归档分支。
 
 ## 环境要求
 
@@ -62,6 +62,27 @@ npm --prefix frontend run build
 npm --prefix frontend run dev
 ```
 
+## 测试与架构校验
+
+仓库包含不修改数据库、不触发真实模型计费调用的零副作用测试与治理门禁，覆盖前端构建与契约测试、数据流水线校验、后端接口与治理测试、部署测试及跨层架构门禁（`EA-01`–`EA-07`）：
+
+```sh
+env -u PYTHONPATH -u all_proxy -u ALL_PROXY .venv/bin/python tests/run_unit.py
+```
+
+日常迭代可跳过耗时约 1 分钟的 199k 记录全量流水线重建测试：
+
+```sh
+env -u PYTHONPATH -u all_proxy -u ALL_PROXY .venv/bin/python tests/run_unit.py --skip-pipeline
+```
+
+单独运行前端类型检查、构建与契约测试（含 TypeScript/OpenAPI 契约、AST 安全与分层护栏、`style.css` 样式卫生检查）：
+
+```sh
+npm --prefix frontend run build
+npm --prefix frontend test
+```
+
 ## 配置 AI 模型
 
 AI 功能需要支持聊天补全、`response_format=json_object` 和 `max_completion_tokens` 的兼容模型服务。普通检索与图谱不依赖模型。
@@ -88,9 +109,11 @@ env -u all_proxy -u ALL_PROXY .venv/bin/python scripts/verify_environment.py --c
 
 | 文件或目录 | 用途 |
 | --- | --- |
-| `backend/`、`backend/prompts/` | 业务接口、模型调用、内容校验与运行时提示词 |
-| `frontend/` | 页面源码与构建配置，`dist/` 由构建生成 |
+| `backend/`、`backend/prompts/` | 领域词表（`vocab.py`）、业务接口、模型调用、内容校验与运行时提示词 |
+| `frontend/` | Vue 3 前端源码（v0.3 界面与设计令牌）、`tests/` 前端单测与契约测试、`dist/` 构建产物 |
 | `scripts/` | 数据准备、导入、只读账号、图谱投影、环境验证及建表 SQL |
+| `tests/` | 单元测试、部署测试、架构与治理门禁测试及统一运行入口（`run_unit.py`） |
+| `eval/` | AI 冻结评测集（`dev.jsonl`、`test.jsonl` 及 SHA-256 校验文件） |
 | `datasets/raw/`、`datasets/curated/` | 两个实际使用的数据源、来源记录和更正依据 |
 | `config/*.example.json` | 应用、模型与 Vastbase 配置示例 |
 | `config/app.json` | 当前数据库类型、schema 与 `build_id`，由初始化脚本生成 |
@@ -98,7 +121,7 @@ env -u all_proxy -u ALL_PROXY .venv/bin/python scripts/verify_environment.py --c
 | `config/neo4j.json`、`config/neo4j.env` | Neo4j 连接与容器认证 |
 | `var/` | 私有凭据、数据批次、模型验证及运行报告 |
 
-私有配置、密钥、构建产物与运行数据均被 Git 忽略。初始化脚本复用已有数据库凭据；数据库初始化后，不要仅修改配置文件中的密码。
+私有配置、密钥、构建产物与运行数据均被 Git 忽略。可通过环境变量 `QIHUANG_CONFIG_DIR` 覆盖默认 `config/` 配置目录。初始化脚本复用已有数据库凭据；数据库初始化后，不要仅修改配置文件中的密码。
 
 默认连接地址：PostgreSQL 为 `127.0.0.1:15432`（数据库 `qihuang`），
 Neo4j Bolt 为 `127.0.0.1:17687`，
@@ -113,7 +136,7 @@ Neo4j Bolt 为 `127.0.0.1:17687`，
 
 保留 `datasets/`、已准备的 `var/prepared/` 批次目录以及私有配置。
 关系库可用同一批次重新导入，随后恢复应用配置并重建只读账号授权。
-Neo4j 可通过 `project_graph.py` 从当前关系库重新构建；已有完整投影需要重写时使用 `--rebuild`。
+Neo4j 可通过 `project_graph.py` 从当前关系库重新构建；已有完整投影需要重写时使用 `--rebuild`，清理已不再使用的历史批次可使用 `--prune BUILD_ID`（不会删除当前批次）。
 
 `docker compose down` 保留数据库卷；`docker compose down -v` 会删除数据库数据。恢复后检查两库批次一致及健康状态。
 
@@ -121,7 +144,8 @@ Neo4j 可通过 `project_graph.py` 从当前关系库重新构建；已有完整
 
 复制 `config/vastbase.example.json` 与 `config/vastbase_reader.example.json`
 为去掉 `.example` 的私有文件，填写真实连接信息。
-先运行连接与兼容性检查，再导入同一准备批次：
+Vastbase 所需驱动（`requirements-vastbase.txt`）已固定哈希在 `requirements.lock` 中，无需在 `pip install -r requirements.lock` 时重复传入。
+先运行连接与兼容性检查（含锁超时与字段长度校验），再导入同一准备批次：
 
 ```sh
 .venv/bin/python scripts/import_vastbase.py --engine vastbase
