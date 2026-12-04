@@ -1,3 +1,5 @@
+import type { EntityType } from './api/types'
+
 // spec §5.6: per-type field order and Chinese labels. Keys come from attributes_json in the current batch.
 // A configured `X_zh` field shows its `X_en` sibling underneath; unlisted keys go to "其他属性".
 
@@ -30,7 +32,7 @@ export const fieldLabels: Record<string, [string, string][]> = {
   ],
   icd11_code: [['code', '编码']],
   medicinal_property: [['class', '类别'], ['name', '名称']],
-}
+} satisfies Record<EntityType, [string, string][]>
 
 // Long fields shown in a collapsed block instead of inline.
 export const collapsedFields: Record<string, string[]> = { text: ['passages'] }
@@ -43,6 +45,12 @@ export const safetyFields: [string, string][] = [
 
 // Shown elsewhere on the page (the header), so never repeated as attributes.
 export const hiddenFields = ['category']
+
+export const precautionStatuses: Record<string, string> = {
+  contraindicated: '禁用',
+  avoid: '忌用',
+  caution: '慎用',
+}
 
 export const valueLabels: Record<string, Record<string, string>> = {
   nature: {
@@ -57,6 +65,7 @@ export const valueLabels: Record<string, Record<string, string>> = {
     heart: '心', liver: '肝', spleen: '脾', lung: '肺', kidney: '肾', pericardium: '心包', gallbladder: '胆',
     stomach: '胃', small_intestine: '小肠', large_intestine: '大肠', bladder: '膀胱',
   },
+  category: precautionStatuses,
 }
 
 // Routes keep the source value next to the translation (spec §5.6).

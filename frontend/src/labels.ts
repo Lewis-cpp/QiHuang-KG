@@ -1,19 +1,25 @@
-import type { Direction } from './api/types'
+import type { DatasetId, Direction, EntityType, EvidenceKind, RelationType, ReviewStatus } from './api/types'
 
 export const typeNames: Record<string, string> = {
   herb: '中药', formula: '经典方剂', pattern: '证候', text: '古籍', tcm_term: '中医术语',
   patent_medicine: '中成药', herbal_piece: '中药饮片', icd11_code: 'ICD-11 编码', medicinal_property: '药性',
-}
+} satisfies Record<EntityType, string>
 
-export const datasetNames: Record<string, string> = { bencaodian: '本草典', 'tcm-mkg': 'TCM-MKG' }
+export const datasetNames: Record<string, string> = {
+  bencaodian: '本草典', 'tcm-mkg': 'TCM-MKG',
+} satisfies Record<DatasetId, string>
 
 export const reviewNames: Record<string, string> = {
   editor_reviewed: '编辑已审核', draft: '草稿', needs_review: '待审核', unknown: '来源提供 · 未审核',
-}
+} satisfies Record<ReviewStatus, string>
 
 export const evidenceKinds: Record<string, string> = {
-  curated: '整理数据', bibliographic: '书目', source_quote: '原文引用',
-}
+  curated: '整理数据',
+  bibliographic: '书目',
+  source_quote: '原文引用',
+  auto_extracted: '自动抽取',
+  rule_inferred: '规则推导',
+} satisfies Record<EvidenceKind, string>
 
 export const roleNames: Record<string, string> = { jun: '君', chen: '臣', zuo: '佐', shi: '使' }
 
@@ -24,20 +30,26 @@ export const serviceStates: Record<string, string> = {
 
 export const projectionNames: Record<string, string> = { sample: '样例投影', full: '全量投影', not_ready: '未就绪' }
 
-// spec §5.6: section order and titles for each (relation, direction).
-export const relationSections: { relation: string; out: string; in: string }[] = [
-  { relation: 'CONTAINS', out: '组成', in: '收录该药的方剂' },
-  { relation: 'ASSOCIATED_WITH_PATTERN', out: '关联证候', in: '关联该证候的方剂' },
-  { relation: 'CITED_IN', out: '出处古籍', in: '引用该书的条目' },
-  { relation: 'HAS_HERBAL_PIECE', out: '饮片组成', in: '含该饮片的中成药' },
-  { relation: 'ASSOCIATED_WITH_TERM', out: '关联术语', in: '关联该术语的中成药' },
-  { relation: 'MAPPED_TO_ICD11', out: 'ICD-11 编码', in: '映射到该编码的中成药' },
-  { relation: 'HAS_MEDICINAL_PROPERTY', out: '药性', in: '具有该药性的饮片' },
+// spec §5.6: section order, short names, and directional titles for each relation (single source of truth).
+export const relationSections: { relation: RelationType; name: string; out: string; in: string }[] = [
+  { relation: 'CONTAINS', name: '包含', out: '组成', in: '收录该药的方剂' },
+  { relation: 'ASSOCIATED_WITH_PATTERN', name: '关联证候', out: '关联证候', in: '关联该证候的方剂' },
+  { relation: 'CITED_IN', name: '出处', out: '出处古籍', in: '引用该书的条目' },
+  { relation: 'HAS_HERBAL_PIECE', name: '含饮片', out: '饮片组成', in: '含该饮片的中成药' },
+  { relation: 'ASSOCIATED_WITH_TERM', name: '关联术语', out: '关联术语', in: '关联该术语的中成药' },
+  { relation: 'MAPPED_TO_ICD11', name: '映射 ICD-11', out: 'ICD-11 编码', in: '映射到该编码的中成药' },
+  { relation: 'HAS_MEDICINAL_PROPERTY', name: '具有药性', out: '药性', in: '具有该药性的饮片' },
 ]
 
-export const relationNames: Record<string, string> = {
-  CONTAINS: '包含', ASSOCIATED_WITH_PATTERN: '关联证候', CITED_IN: '出处', HAS_HERBAL_PIECE: '含饮片',
-  ASSOCIATED_WITH_TERM: '关联术语', MAPPED_TO_ICD11: '映射 ICD-11', HAS_MEDICINAL_PROPERTY: '具有药性',
+export const relationNames: Record<string, string> = Object.fromEntries(
+  relationSections.map(s => [s.relation, s.name]),
+)
+
+export const edgePropertyNames: Record<string, string> = {
+  role: '君臣佐使',
+  position: '组成位置',
+  dosage_raw: '剂量原文',
+  Dosage_ratio: '剂量比例原文',
 }
 
 export function sectionTitle(relation: string, direction: Direction): string {
@@ -47,6 +59,16 @@ export function sectionTitle(relation: string, direction: Direction): string {
 
 export const label = (map: Record<string, string>, value: string | null | undefined) =>
   value == null ? '' : map[value] ?? value
+
+export function formatPosition(position: unknown, positionSource?: unknown): string {
+  return positionSource === 'target_id_order' || typeof position !== 'number' ? '—' : String(position + 1)
+}
+
+export function formatEdgeProperty(key: string, value: unknown): string {
+  if (key === 'role') return label(roleNames, String(value))
+  if (key === 'position') return formatPosition(value)
+  return String(value)
+}
 
 export const number = (n: number | undefined | null) => n == null ? '—' : n.toLocaleString('zh-CN')
 

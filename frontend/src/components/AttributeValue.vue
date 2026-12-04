@@ -48,13 +48,13 @@ const view = computed(() => {
   <span v-else-if="view.kind === 'bilingual'" class="attr-bilingual">
     <span class="attr-text">{{ view.zh }}</span>
     <small v-if="view.en" class="secondary">{{ view.en }}</small>
-    <small v-for="row in view.rows" :key="row.key" class="attr-extra">{{ subKeyLabels[row.key] ?? row.label }}：<AttributeValue :value="row.value" :depth="depth + 1" /></small>
+    <small v-for="row in view.rows" :key="row.key" class="attr-extra">{{ subKeyLabels[row.key] ?? row.label }}：<AttributeValue :value="row.value" :field="row.key" :depth="depth + 1" /></small>
   </span>
   <dl v-else-if="view.kind === 'object'" class="attr-dl">
     <template v-for="row in view.rows" :key="row.key">
       <dt>{{ row.label }}</dt>
       <dd>
-        <AttributeValue :value="row.value" :depth="depth + 1" />
+        <AttributeValue :value="row.value" :field="row.key" :depth="depth + 1" />
         <small v-if="typeof row.secondary === 'string'" class="secondary">{{ row.secondary }}</small>
       </dd>
     </template>

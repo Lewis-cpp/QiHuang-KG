@@ -2,24 +2,34 @@
 
 import argparse
 import json
-import os
 import re
 import sys
 from contextlib import closing
 from pathlib import Path
 
-from import_core import ROOT, require
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+from backend import vocab
+from import_core import require
 from import_vastbase import connection
 
+CONNECT_KEYS = vocab.CONNECT_KEYS
+config_path = vocab.config_path
+
 WRITE_PRIVILEGES = "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
-CONNECT_KEYS = ("host", "port", "dbname", "user", "password", "connect_timeout", "sslmode", "sslrootcert",
-                "sslcert", "sslkey")
 
 
 def reader_settings(path, admin):
     require(path.is_file(), f"Missing reader config: {path.name}")
-    reader = json.loads(path.read_text())
-    require(isinstance(reader, dict) and re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", str(reader.get("user", ""))),
+    try:
+        reader = json.loads(path.read_text())
+    except ValueError:
+        raise ValueError(f"Invalid JSON in {path.name}") from None
+    require(isinstance(reader, dict) and {"host", "port", "dbname", "user"} <= reader.keys(),
+            "Reader config requires host, port, dbname, user")
+    require(not reader.keys() - set(CONNECT_KEYS), "Unknown reader config keys")
+    require(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", str(reader.get("user", ""))),
             "Reader config requires a lowercase role name")
     require(isinstance(reader.get("password"), str) and reader["password"].strip() and
             reader["password"] != "REPLACE_IN_PRIVATE_CONFIG", "Reader config requires a password")
@@ -133,7 +143,8 @@ def verify_as_reader(reader, admin_user, schemas):
                        sql.SQL("INSERT INTO {0}.dataset SELECT * FROM {0}.dataset WHERE false").format(target),
                        sql.SQL("UPDATE {}.entity SET label=label WHERE false").format(target),
                        sql.SQL("DELETE FROM {}.evidence WHERE false").format(target)]
-    db = psycopg2.connect(**{k: v for k, v in reader.items() if k in CONNECT_KEYS})
+    require(not reader.keys() - set(CONNECT_KEYS), "Unknown reader config keys")
+    db = psycopg2.connect(**reader)
     try:
         with db.cursor() as c:
             c.execute("SHOW default_transaction_read_only")
@@ -168,23 +179,51 @@ def verify_as_reader(reader, admin_user, schemas):
     return len(statements)
 
 
+def format_cli_error(error):
+    if isinstance(error, (ValueError, ImportError)):
+        return f"Blocked: {error}"
+    pgcode = getattr(error, "pgcode", None)
+    if pgcode is not None or type(error).__module__.startswith("psycopg2"):
+        return f"Failed: {type(error).__name__}; SQLSTATE={pgcode}"
+    if isinstance(error, OSError):
+        return f"Failed: {type(error).__name__}"
+    return f"Failed: {type(error).__name__}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("vastbase", "postgresql"), default="postgresql")
     parser.add_argument("--schema", action="append", help="Release schema; default: config/app.json. Repeatable")
     args = parser.parse_args()
-    # QIHUANG_CONFIG_DIR redirects every read (services.config does the same); unset means the repo config/.
-    config_dir = Path(os.environ.get("QIHUANG_CONFIG_DIR", ROOT / "config"))
-    admin_path = config_dir / f"{args.engine}.json"
-    admin = json.loads(admin_path.read_text()) if admin_path.is_file() else {}
-    reader = reader_settings(config_dir / f"{args.engine}_reader.json", admin)
-    schemas = args.schema or [json.loads((config_dir / "app.json").read_text())["schema"]]
+    admin_path = config_path(f"{args.engine}.json")
+    if admin_path.is_file():
+        try:
+            admin = json.loads(admin_path.read_text())
+        except ValueError:
+            raise ValueError(f"Invalid JSON in {admin_path.name}") from None
+        require(isinstance(admin, dict), f"Invalid config object in {admin_path.name}")
+    else:
+        admin = {}
+    reader = reader_settings(config_path(f"{args.engine}_reader.json"), admin)
+    if args.schema:
+        schemas = args.schema
+    else:
+        app_path = config_path("app.json")
+        require(app_path.is_file(), "Missing app.json; supply --schema or run setup_services.py")
+        try:
+            app_data = json.loads(app_path.read_text())
+        except ValueError:
+            raise ValueError("Invalid JSON in app.json") from None
+        require(isinstance(app_data, dict) and isinstance(app_data.get("schema"), str),
+                "app.json requires a schema string")
+        schemas = [app_data["schema"]]
     for schema in schemas:
-        require(re.fullmatch(r"qihuang_[a-f0-9]{24}", schema), "Invalid release schema name")
+        require(re.fullmatch(vocab.SCHEMA_PATTERN, schema), "Invalid release schema name")
     with closing(connection(admin_path, args.engine)) as db:
         with db.cursor() as c:
             c.execute("SELECT current_user")
             admin_user = c.fetchone()[0]
+        require(reader["user"] != admin_user, "Reader must be a different role from the connected import account")
         result = grant(db, reader, schemas)
         try:
             result["write_attempts_denied"] = verify_as_reader(reader, admin_user, schemas)
@@ -204,5 +243,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ValueError as error:
-        sys.exit(f"Blocked: {error}")
+    except Exception as error:
+        sys.exit(format_cli_error(error))

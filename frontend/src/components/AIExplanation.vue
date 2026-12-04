@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { get, post, useLoader } from '../api/client'
-import type { AIExplanation, ExplainSentence, Health } from '../api/types'
+import { onMounted, ref } from 'vue'
+import { post, useHealth, useLoader } from '../api/client'
+import type { AIExplanation, ExplainSentence } from '../api/types'
 import EvidenceLinks from './EvidenceLinks.vue'
 
 // Requested only by an explicit click: every generation is a billed model call.
 const props = defineProps<{ entityId: string }>()
 const { data, error, loading, load } = useLoader(signal =>
   post<AIExplanation>('/ai/explain', { entity_id: props.entityId }, { signal }))
-const health = useLoader(signal => get<Health>('/health', {}, { signal, pinBuild: false, acceptStatus: [503] }))
+const health = useHealth()
 onMounted(() => void health.load())
-const modelReady = computed(() => !health.data.value || health.data.value.services.model?.status === 'verified')
 
 const requested = ref(false)
 function generate() {
@@ -27,7 +26,7 @@ const toggle = (key: string) => { opened.value = opened.value === key ? null : k
 <template>
   <section class="panel detail-section" aria-labelledby="ai-explain-heading">
     <h2 id="ai-explain-heading">AI 解释</h2>
-    <p v-if="!modelReady" class="notice-text" role="status">模型未就绪：{{ health.data.value?.services.model?.message || '尚未完成真实调用验证' }}。仍可尝试生成。</p>
+    <p v-if="!health.modelReady.value" class="notice-text" role="status">模型未就绪：{{ health.modelService.value?.message || '尚未完成真实调用验证' }}。仍可尝试生成。</p>
     <p v-if="!requested" class="muted">依据本页材料生成带引用的解释，由你点击后才发起。</p>
     <button type="button" class="ghost-button" :disabled="loading" @click="generate">
       {{ loading ? '生成中…' : requested ? '重新生成' : '生成 AI 解释' }}</button>

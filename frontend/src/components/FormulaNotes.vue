@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { get, useLoader } from '../api/client'
 import type { FormulaNotes, NoteSource } from '../api/types'
+import { precautionStatuses } from '../fieldLabels'
 import EvidenceLinks from './EvidenceLinks.vue'
 import StateView from './StateView.vue'
 
@@ -15,7 +16,6 @@ type Bilingual = { zh?: string; en?: string }
 const zh = (value: unknown) => (value as Bilingual | undefined)?.zh ?? ''
 const symptoms = (value: unknown) => ((value ?? []) as Bilingual[]).map(s => s.zh).filter(Boolean).join('；')
 
-const STATUS: Record<string, string> = { contraindicated: '禁用', avoid: '忌用', caution: '慎用' }
 const TEXT_FIELDS: [string, string][] = [['contraindications', '禁忌'], ['safety_notes', '安全提示']]
 const GROUP_FIELDS: [string, string][] = [['pregnancy', '孕期'], ['lactation', '哺乳期'], ['pediatric', '儿童']]
 
@@ -36,7 +36,7 @@ function herbRows(herb: NoteSource): Row[] {
     const group = f[key] as { category?: string; note_zh?: string; note_en?: string } | undefined
     // `no_data` means the source has nothing to say, which is not the same as safe; such rows are left out.
     if (!group || !group.category || group.category === 'no_data') continue
-    const status = STATUS[group.category] ?? group.category
+    const status = precautionStatuses[group.category] ?? group.category
     rows.push({ label, text: group.note_zh ? `${status}：${group.note_zh}` : status, secondary: group.note_en })
   }
   return rows

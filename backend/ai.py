@@ -1,7 +1,8 @@
 """M4 AI query: whitelist checks, entity resolution and parameterized SQL over model-proposed conditions."""
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
+import threading
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -100,10 +101,29 @@ def label(item):
     return LABELS[field].format(shown)
 
 
-def categories(c, target_type):
+_CATEGORY_LOCK = threading.Lock()
+_CATEGORY_CACHE = OrderedDict()
+_CATEGORY_MAXSIZE = 8
+
+
+def categories(c, target_type, build=None):
+    if build is None:
+        build = queries.current_build(c)
+    key = (build, target_type)
+    with _CATEGORY_LOCK:
+        cached = _CATEGORY_CACHE.get(key)
+        if cached is not None:
+            _CATEGORY_CACHE.move_to_end(key)
+            return list(cached)
     c.execute('SELECT category FROM entity WHERE type=%s AND category IS NOT NULL GROUP BY category '
               'ORDER BY category COLLATE "C"', (target_type,))
-    return [row['category'] for row in c.fetchall()]
+    values = tuple(row['category'] for row in c.fetchall())
+    with _CATEGORY_LOCK:
+        _CATEGORY_CACHE[key] = values
+        _CATEGORY_CACHE.move_to_end(key)
+        while len(_CATEGORY_CACHE) > _CATEGORY_MAXSIZE:
+            _CATEGORY_CACHE.popitem(last=False)
+    return list(values)
 
 
 def candidates(c, kind, value):
@@ -159,10 +179,11 @@ def answer(target_type, conditions, unsupported=(), build_id=None):
                   conditions=[], unsupported=unsupported,
                   candidates=None, suggestions=None, coverage_note=None, results=None)
     with services.relational(build_id) as c:
-        result['build_id'] = queries.current_build(c)
+        build = queries.current_build(c)
+        result['build_id'] = build
         resolved, ambiguous, missing = [], [], []
         for item in kept:
-            if item['field'] == 'category' and item['stored'] not in categories(c, target_type):
+            if item['field'] == 'category' and item['stored'] not in categories(c, target_type, build):
                 unsupported.append(LABELS['category'].format(item['value']))
                 continue
             if item['field'] in ENTITY_FIELDS:
@@ -206,8 +227,8 @@ def ask(question, build_id=None):
     """
     with services.relational(build_id) as c:
         build = queries.current_build(c)
-        system = QUERY_SYSTEM.replace('{formula_categories}', '、'.join(categories(c, 'formula'))).replace(
-            '{herb_categories}', '、'.join(categories(c, 'herb')))
+        system = QUERY_SYSTEM.replace('{formula_categories}', '、'.join(categories(c, 'formula', build))).replace(
+            '{herb_categories}', '、'.join(categories(c, 'herb', build)))
     # Dropping the closing marker keeps the whole question inside the data delimiters.
     content = '<question>\n' + question.replace('</question>', '') + '\n</question>'
     data, meta = model_client.complete_json(system, content, log=dict(

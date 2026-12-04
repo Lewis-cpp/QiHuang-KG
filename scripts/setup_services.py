@@ -1,15 +1,22 @@
 """Reuse PostgreSQL setup and provision private Neo4j/application configuration."""
 
+import argparse
 import json
 import secrets
+import sys
+from pathlib import Path
 
-from setup_postgres import ROOT, main as setup_postgres, private_write
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+from setup_postgres import ROOT, config_dir, main as setup_postgres, private_write
 
 
 def main():
     setup_postgres()
-    config = ROOT / "config/neo4j.json"
-    auth = ROOT / "config/neo4j.env"
+    folder = config_dir(ROOT)
+    config = folder / "neo4j.json"
+    auth = folder / "neo4j.env"
     if config.exists():
         settings = json.loads(config.read_text())
         if settings.get("uri") != "bolt://127.0.0.1:17687" or settings.get("user") != "neo4j":
@@ -31,7 +38,7 @@ def main():
                                              password=password, database="neo4j"), indent=2) + "\n")
     config.chmod(0o600)
     private_write(auth, value + "\n")
-    app = ROOT / "config/app.json"
+    app = folder / "app.json"
     if not app.exists():
         report_path = ROOT / "var/postgresql-report.json"
         if not report_path.exists():
@@ -46,5 +53,14 @@ def main():
     print("Ready: Neo4j private credentials and application build selection; model remains separately configured")
 
 
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args(argv)
+    try:
+        main()
+    except ValueError as error:
+        sys.exit(f"Blocked: {error}")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

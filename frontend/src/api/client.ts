@@ -1,4 +1,5 @@
-import { onBeforeUnmount, ref, shallowRef, type Ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, ref, shallowRef, type ComputedRef, type Ref } from 'vue'
+import type { Health, Service } from './types'
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -100,32 +101,49 @@ export function toApiError(error: unknown): ApiError {
 }
 
 // Keeps only the latest request's result and cancels the rest, including on unmount.
-export function useLoader<T>(fn: (signal: AbortSignal) => Promise<T>) {
+export function useLoader<T, A = void>(fn: (signal: AbortSignal, arg: A) => Promise<T>) {
   const data = shallowRef<T | null>(null) as Ref<T | null>
   const error = shallowRef<ApiError | null>(null)
   const loading = ref(false)
   let controller: AbortController | undefined
-  async function load() {
+  async function load(...args: [A] extends [void] ? [] : [arg: A]): Promise<T | null> {
     controller?.abort()
     const current = new AbortController()
     controller = current
     loading.value = true
     error.value = null
     try {
-      const result = await fn(current.signal)
-      if (controller === current) data.value = result
+      const result = await fn(current.signal, args[0] as A)
+      if (controller !== current) return null
+      data.value = result
+      return result
     } catch (e) {
-      if (current.signal.aborted) return
+      if (current.signal.aborted || controller !== current) return null
       error.value = toApiError(e)
       data.value = null
+      return null
     } finally {
       if (controller === current) loading.value = false
     }
   }
   function cancel() {
     controller?.abort()
+    controller = undefined
     loading.value = false
   }
-  onBeforeUnmount(() => controller?.abort())
+  if (getCurrentInstance()) onBeforeUnmount(() => controller?.abort())
   return { data, error, loading, load, cancel }
+}
+
+export function useHealth() {
+  const loader = useLoader(signal => get<Health>('/health', {}, { signal, pinBuild: false, acceptStatus: [503] }))
+  const modelService: ComputedRef<Service | null> = computed(() => loader.data.value?.services?.model ?? null)
+  const modelStatus: ComputedRef<string | null> = computed(() =>
+    modelService.value?.status ?? (loader.data.value ? 'unknown' : null),
+  )
+  // True while the initial check is still in flight; false once health reports unverified or fails.
+  const modelReady = computed(() =>
+    loader.data.value ? modelStatus.value === 'verified' : loader.error.value === null,
+  )
+  return { ...loader, modelService, modelStatus, modelReady }
 }

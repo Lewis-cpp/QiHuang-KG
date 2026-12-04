@@ -1,14 +1,10 @@
 """Read-only detail, evidence and relation queries for the selected release."""
 
 import json
-import re
-import unicodedata
 
-from backend import services
+from backend import services, vocab
 
-EVIDENCE_ORDER = """CASE kind WHEN 'source_quote' THEN 0 WHEN 'curated' THEN 1
-    WHEN 'bibliographic' THEN 2 WHEN 'auto_extracted' THEN 3 WHEN 'rule_inferred' THEN 4 END,
-    CASE WHEN field_path='' THEN 1 ELSE 0 END, field_path COLLATE "C", id"""
+EVIDENCE_ORDER = vocab.EVIDENCE_ORDER
 
 
 def current_build(c):
@@ -31,6 +27,11 @@ def evidence_page(c, entity_id, limit, offset):
     c.execute('SELECT id,kind,field_path,excerpt,source_record_id FROM evidence WHERE entity_id=%s ORDER BY '
               + EVIDENCE_ORDER + ' LIMIT %s OFFSET %s', (entity_id, limit, offset))
     return dict(items=c.fetchall(), total=total, limit=limit, offset=offset)
+
+
+def entity_evidence_ids(c, entity_id):
+    c.execute('SELECT id FROM evidence WHERE entity_id=%s ORDER BY ' + EVIDENCE_ORDER, (entity_id,))
+    return [row['id'] for row in c.fetchall()]
 
 
 def relation_summary(c, entity_id):
@@ -84,26 +85,9 @@ def entity_evidence(entity_id, limit, offset, build_id=None):
 
 def json_pointer(content, pointer):
     """Resolve an RFC 6901 pointer, rejecting invalid escapes and array indices."""
-    value = content
-    if pointer == '':
-        return value
     try:
-        if not pointer.startswith('/'):
-            raise ValueError()
-        for token in pointer[1:].split('/'):
-            if re.search(r'~(?![01])', token):
-                raise ValueError()
-            token = token.replace('~1', '/').replace('~0', '~')
-            if isinstance(value, list):
-                if not re.fullmatch(r'0|[1-9][0-9]*', token):
-                    raise ValueError()
-                value = value[int(token)]
-            elif isinstance(value, dict):
-                value = value[token]
-            else:
-                raise ValueError()
-        return value
-    except (KeyError, IndexError, ValueError, TypeError):
+        return vocab.resolve_json_pointer(content, pointer)
+    except (ValueError, TypeError):
         raise services.ServiceError('evidence_pointer_invalid', '证据定位失效，请联系数据维护人员') from None
 
 
@@ -148,18 +132,8 @@ def evidence_detail(evidence_id, build_id=None):
                 target=target, raw_value=raw_value, source_record=source, dataset=dataset, build_id=build)
 
 
-# Hops are (relation, direction) from the start entity; column names come only from this table.
-TEMPLATES = {
-    'formula_herbs': ('formula', [('CONTAINS', 'out')]),
-    'herb_formulas': ('herb', [('CONTAINS', 'in')]),
-    'formula_patterns': ('formula', [('ASSOCIATED_WITH_PATTERN', 'out')]),
-    'herb_patterns_via_formula': ('herb', [('CONTAINS', 'in'), ('ASSOCIATED_WITH_PATTERN', 'out')]),
-    'patent_medicine_pieces': ('patent_medicine', [('HAS_HERBAL_PIECE', 'out')]),
-    'piece_patent_medicines': ('herbal_piece', [('HAS_HERBAL_PIECE', 'in')]),
-    'piece_properties': ('herbal_piece', [('HAS_MEDICINAL_PROPERTY', 'out')]),
-}
-RELATIONS = ('CONTAINS', 'ASSOCIATED_WITH_PATTERN', 'CITED_IN', 'HAS_HERBAL_PIECE',
-             'ASSOCIATED_WITH_TERM', 'MAPPED_TO_ICD11', 'HAS_MEDICINAL_PROPERTY')
+TEMPLATES = vocab.QUERY_TEMPLATES
+RELATIONS = vocab.RELATIONS
 ENDS = {'out': ('source_id', 'target_id'), 'in': ('target_id', 'source_id')}
 TWO_HOP_NOTE = '该药出现在某方剂中，该方剂在来源数据中关联某证候'
 
@@ -185,9 +159,12 @@ def path_order(hops):
     return ', '.join(keys)
 
 
+def composition_order_key(position, label, entity_id):
+    return (position is None, position, label, entity_id)
+
+
 def position_key(row):
-    position = row['e0_properties'].get('position')
-    return (position is None, position, row['n0_label'], row['n0_id'])
+    return composition_order_key(row['e0_properties'].get('position'), row['n0_label'], row['n0_id'])
 
 
 def fetch_paths(c, entity_id, hops, limit, offset):
@@ -294,31 +271,42 @@ def picked(entity, fields):
     return {key: attributes[key] for key in fields if attributes.get(key) not in (None, '', [], {})}
 
 
+def formula_composition(c, entity_id):
+    c.execute(
+        "SELECT e.id AS edge_id, e.quality_state, e.properties_json, n.id, n.label, n.attributes_json "
+        "FROM edge e JOIN entity n ON n.id=e.target_id WHERE e.source_id=%s AND e.relation='CONTAINS'",
+        (entity_id,),
+    )
+    rows = [dict(row, properties=json.loads(row.pop('properties_json'))) for row in c.fetchall()]
+    rows.sort(key=lambda r: composition_order_key(r['properties'].get('position'), r['label'], r['id']))
+    return rows
+
+
+def formula_patterns(c, entity_id):
+    c.execute(
+        "SELECT e.id AS edge_id, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id "
+        "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' ORDER BY n.label COLLATE \"C\", n.id",
+        (entity_id,),
+    )
+    return c.fetchall()
+
+
 def formula_notes(entity_id, build_id=None):
     """Symptoms of the formula's linked patterns and the source safety text of its herbs."""
     with services.relational(build_id) as c:
         build = current_build(c)
         if require_entity(c, entity_id)['type'] != 'formula':
             raise services.ServiceError('unsupported_entity_type', '该实体类型不适用于方剂提示')
-        c.execute('SELECT e.id AS edge_id, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' ORDER BY n.label COLLATE \"C\", n.id",
-                  (entity_id,))
-        pattern_rows = c.fetchall()
+        pattern_rows = formula_patterns(c, entity_id)
         evidence_ids = edge_evidence(c, [row['edge_id'] for row in pattern_rows])
         patterns = [dict(id=row['id'], label=row['label'], fields=picked(row, PATTERN_NOTE_FIELDS),
                          evidence_ids=evidence_ids[row['edge_id']]) for row in pattern_rows]
-        c.execute('SELECT e.properties_json, n.id, n.label, n.attributes_json FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='CONTAINS'", (entity_id,))
-        herb_rows = c.fetchall()
-    for row in herb_rows:
-        row['e0_properties'], row['n0_label'], row['n0_id'] = json.loads(row['properties_json']), row['label'], row['id']
-    herb_rows.sort(key=position_key)
+        herb_rows = formula_composition(c, entity_id)
     herbs = [dict(id=row['id'], label=row['label'], fields=picked(row, HERB_NOTE_FIELDS)) for row in herb_rows]
     return dict(entity_id=entity_id, patterns=patterns, herbs=herbs, build_id=build)
 
 
-def normalize_query(text):
-    return unicodedata.normalize('NFKC', text).strip().casefold()
+normalize_query = vocab.normalize_text
 
 
 def like_escape(text):

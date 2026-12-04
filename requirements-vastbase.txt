@@ -1,2 +1,4 @@
-# Development driver candidate; actual Vastbase authentication must pass the probe.
+# Shared PostgreSQL/Vastbase driver input included by requirements.in -> requirements.lock.
+# Already pinned with SHA-256 hashes in requirements.lock; do not pass both -r requirements.lock
+# and -r requirements-vastbase.txt to pip install (--require-hashes rejects unhashed files).
 psycopg2-binary==2.9.13

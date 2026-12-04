@@ -5,11 +5,13 @@ The model call stays outside services.relational(): gather() closes its read-onl
 
 import json
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend import model_client, queries, services
+from backend import model_client, queries, services, vocab
 
 EXPLAIN_PROMPT = 'explain_v1'
 EXPLAIN_SYSTEM = (Path(__file__).parent / 'prompts' / f'{EXPLAIN_PROMPT}.md').read_text(encoding='utf-8')
@@ -21,7 +23,7 @@ MAX_CITATIONS = 5
 MAX_INSUFFICIENT = 5
 MAX_INSUFFICIENT_CHARS = 60
 
-ROLE_ZH = {'jun': '君', 'chen': '臣', 'zuo': '佐', 'shi': '使'}
+ROLE_ZH = vocab.ROLE_ZH
 KIND_ZH = {'attributes': '属性', 'composition': '组成', 'pattern': '关联证候', 'source': '出处'}
 CLAUSE_SPLIT = re.compile(r'[，。；：！？,;:]')
 # 为君/作臣 prefix or 君药/佐以 suffix; 使 in 使脾气健运 is a verb, not a marker (m4b-spec §6.2).
@@ -78,13 +80,8 @@ def composition_text(label, properties, role):
     return f'{label}：' + '；'.join(parts)
 
 
-def evidence_by_edge(c, edge_ids):
-    grouped = {edge_id: [] for edge_id in edge_ids}
-    if edge_ids:
-        c.execute('SELECT id,edge_id FROM evidence WHERE edge_id=ANY(%s) ORDER BY id', (edge_ids,))
-        for row in c.fetchall():
-            grouped[row['edge_id']].append(row['id'])
-    return grouped
+def composition_role(row):
+    return None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(row['properties'].get('role'))
 
 
 def gather(entity_id, build_id=None):
@@ -95,21 +92,11 @@ def gather(entity_id, build_id=None):
         if entity['type'] != 'formula':
             raise services.ServiceError('unsupported_entity_type', '只有方剂支持生成 AI 解释')
         attributes = json.loads(entity['attributes_json'])
-        materials = []
+        materials = [material('M1', 'attributes', attributes_text(attributes),
+                              queries.entity_evidence_ids(c, entity_id))]
 
-        c.execute('SELECT id FROM evidence WHERE entity_id=%s ORDER BY id', (entity_id,))
-        materials.append(material('M1', 'attributes', attributes_text(attributes),
-                                  [row['id'] for row in c.fetchall()]))
-
-        c.execute("SELECT e.id AS edge_id, e.quality_state, e.properties_json AS e0_properties_json, "
-                  'n.id AS n0_id, n.label AS n0_label FROM edge e JOIN entity n ON n.id=e.target_id '
-                  "WHERE e.source_id=%s AND e.relation='CONTAINS'", (entity_id,))
-        composition = [{**row, 'e0_properties': json.loads(row['e0_properties_json'])} for row in c.fetchall()]
-        composition.sort(key=queries.position_key)
-        c.execute("SELECT e.id AS edge_id, n.label FROM edge e JOIN entity n ON n.id=e.target_id "
-                  "WHERE e.source_id=%s AND e.relation='ASSOCIATED_WITH_PATTERN' "
-                  'ORDER BY n.label COLLATE "C", n.id', (entity_id,))
-        patterns = c.fetchall()
+        composition = queries.formula_composition(c, entity_id)
+        patterns = queries.formula_patterns(c, entity_id)
         c.execute("SELECT e.id AS edge_id, n.label, n.attributes_json AS cited_attributes FROM edge e "
                   'JOIN entity n ON n.id=e.target_id WHERE e.source_id=%s AND e.relation=\'CITED_IN\' '
                   'ORDER BY n.label COLLATE "C", n.id', (entity_id,))
@@ -117,14 +104,14 @@ def gather(entity_id, build_id=None):
 
         edge_ids = [row['edge_id'] for row in composition] + [row['edge_id'] for row in patterns]
         edge_ids += [row['edge_id'] for row in sources]
-        evidence = evidence_by_edge(c, edge_ids)
+        evidence = queries.edge_evidence(c, edge_ids)
         for row in composition:
-            properties = row['e0_properties']
-            role = None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(properties.get('role'))
+            properties = row['properties']
+            role = composition_role(row)
             materials.append(material(
                 f'M{len(materials) + 1}', 'composition',
-                composition_text(row['n0_label'], properties, role), evidence[row['edge_id']],
-                herb_id=row['n0_id'], herb=row['n0_label'], role=role,
+                composition_text(row['label'], properties, role), evidence[row['edge_id']],
+                herb_id=row['id'], herb=row['label'], role=role,
                 dosage_raw=properties.get('dosage_raw'), conflicting=row['quality_state'] == 'conflicting'))
         for row in patterns:
             materials.append(material(f'M{len(materials) + 1}', 'pattern', f'关联证候：{row["label"]}',
@@ -134,19 +121,29 @@ def gather(entity_id, build_id=None):
             text = f'出处：《{row["label"]}》' + (f'，{dynasty}' if dynasty else '')
             materials.append(material(f'M{len(materials) + 1}', 'source', text, evidence[row['edge_id']]))
 
-        herb_ids = [row['n0_id'] for row in composition]
+        herb_ids = [row['id'] for row in composition]
         c.execute('SELECT entity_id,name FROM alias WHERE entity_id=ANY(%s)', (herb_ids,))
         herb_aliases = {}
         for row in c.fetchall():
             herb_aliases.setdefault(row['entity_id'], []).append(row['name'])
         # The lexicon is only usable inside this transaction; everything else is plain Python data.
-        vocab = vocabularies(c, materials, composition, herb_aliases)
+        lexicon_bundle = vocabularies(c, materials, composition, herb_aliases, build)
 
-    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **vocab)
+    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **lexicon_bundle)
 
 
-def vocabularies(c, materials, composition, herb_aliases):
-    """Name lexicon, formula names and the per-herb role/dosage maps used by validate()."""
+_LEXICON_LOCK = threading.Lock()
+_LEXICON_CACHE = OrderedDict()
+_LEXICON_MAXSIZE = 2
+
+
+def _static_lexicon(c, build):
+    """Build-scoped herb/piece/alias lexicon and sorted formula names; immutable per build_id."""
+    with _LEXICON_LOCK:
+        cached = _LEXICON_CACHE.get(build)
+        if cached is not None:
+            _LEXICON_CACHE.move_to_end(build)
+            return cached[0], list(cached[1])
     names = set()
     c.execute("SELECT label FROM entity WHERE type='herb'")
     names.update(row['label'] for row in c.fetchall())
@@ -156,16 +153,29 @@ def vocabularies(c, materials, composition, herb_aliases):
               "WHERE e.type IN ('herb','herbal_piece') AND length(a.name) >= 2")
     names.update(row['name'] for row in c.fetchall())
     c.execute("SELECT label FROM entity WHERE type='formula'")
-    formula_names = sorted((row['label'] for row in c.fetchall()), key=len, reverse=True)
-    lexicon = build_lexicon(names)
+    formula_names = tuple(sorted((row['label'] for row in c.fetchall()), key=len, reverse=True))
+    lexicon = {first: tuple(bucket) for first, bucket in build_lexicon(names).items()}
+    with _LEXICON_LOCK:
+        _LEXICON_CACHE[build] = (lexicon, formula_names)
+        _LEXICON_CACHE.move_to_end(build)
+        while len(_LEXICON_CACHE) > _LEXICON_MAXSIZE:
+            _LEXICON_CACHE.popitem(last=False)
+    return lexicon, list(formula_names)
+
+
+def vocabularies(c, materials, composition, herb_aliases, build=None):
+    """Name lexicon, formula names and the per-herb role/dosage maps used by validate()."""
+    if build is None:
+        build = queries.current_build(c)
+    lexicon, formula_names = _static_lexicon(c, build)
 
     name_info, allowed = {}, set()
     for row in composition:
-        label = row['n0_label']
-        role = None if row['quality_state'] == 'conflicting' else ROLE_ZH.get(row['e0_properties'].get('role'))
-        dosage = normalize_dosage(row['e0_properties'].get('dosage_raw') or '')
+        label = row['label']
+        role = composition_role(row)
+        dosage = normalize_dosage(row['properties'].get('dosage_raw') or '')
         info = dict(role=role, dosage=dosage or None)
-        for name in [label] + [n for n in herb_aliases.get(row['n0_id'], []) if len(n) >= 2]:
+        for name in [label] + [n for n in herb_aliases.get(row['id'], []) if len(n) >= 2]:
             name_info[name] = info
             allowed.add(name)
     # A dictionary name that appears verbatim in any material text is source-supported (m4b-spec §6.2).
@@ -391,23 +401,23 @@ def explain(entity_id, build_id=None):
     """Gather, at most two generations, validate; two failures degrade with the full materials."""
     bundle = gather(entity_id, build_id)
     usage, model_name, failures, attempts = [], None, None, 0
-    for attempt in (1, 2):
-        attempts = attempt
-        output, meta = model_client.complete_json(
-            EXPLAIN_SYSTEM, user_content(bundle, failures),
-            log=dict(endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt))
-        usage.append(meta['usage'])
-        model_name = meta['model']
-        failures = validate(output, bundle)
-        if not failures:
-            parsed = OutputOut.model_validate(output).model_dump()
-            return dict(status='ok', entity_id=bundle['entity_id'], sections=cited_sections(parsed, bundle),
-                        insufficient=parsed['insufficient'], materials=bundle['materials'], failure=None,
-                        attempts=attempt, model=model_name, prompt_version=EXPLAIN_PROMPT, usage=usage,
-                        build_id=bundle['build_id'])
-        if attempt == 1:
+    with model_client.slot():
+        for attempt in (1, 2):
+            attempts = attempt
+            output, meta = model_client.complete_json(
+                EXPLAIN_SYSTEM, user_content(bundle, failures),
+                log=dict(endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt))
+            usage.append(meta['usage'])
+            model_name = meta['model']
+            failures = validate(output, bundle)
+            if not failures:
+                parsed = OutputOut.model_validate(output).model_dump()
+                return dict(status='ok', entity_id=bundle['entity_id'], sections=cited_sections(parsed, bundle),
+                            insufficient=parsed['insufficient'], materials=bundle['materials'], failure=None,
+                            attempts=attempt, model=model_name, prompt_version=EXPLAIN_PROMPT, usage=usage,
+                            build_id=bundle['build_id'])
             model_client.record(dict(
-                endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=1,
+                endpoint='explain', prompt_version=EXPLAIN_PROMPT, question=entity_id, attempt=attempt,
                 request_id=meta['request_id'], model=meta['model'], usage=None, elapsed_ms=None,
                 status='validation_failed', failure=failures))
     return dict(status='explanation_unavailable', entity_id=bundle['entity_id'], sections=[], insufficient=[],

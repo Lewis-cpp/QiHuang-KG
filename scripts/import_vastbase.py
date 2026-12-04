@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import sys
@@ -14,10 +15,18 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from import_core import ROOT, TABLES, canonical, digest, require, write_json
+for _entry in (str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+from backend import vocab
+from import_core import TABLES, canonical, digest, require, write_json
 from prepare_data import DDL, check_quality, table_hash, validate
 
+ROOT = vocab.ROOT
 VIEWS = ROOT / "scripts/schema-views.sql"
+CONNECT_KEYS = vocab.CONNECT_KEYS
+config_dir = vocab.config_dir
+config_path = vocab.config_path
 
 
 def copy_rows(cursor, table, rows):
@@ -43,8 +52,7 @@ def connection(config, engine="vastbase"):
     require(isinstance(settings, dict) and {"host", "port", "dbname", "user"} <= settings.keys(),
             "Connection config requires host, port, dbname, user")
     require(settings.get("password") != "REPLACE_IN_PRIVATE_CONFIG", "Replace the example password in the private config")
-    allowed = {"host", "port", "dbname", "user", "password", "connect_timeout", "sslmode", "sslrootcert", "sslcert", "sslkey"}
-    require(not settings.keys() - allowed, "Unknown connection config keys")
+    require(not settings.keys() - set(CONNECT_KEYS), "Unknown connection config keys")
     return psycopg2.connect(**({"connect_timeout": 10} | settings))
 
 
@@ -70,6 +78,49 @@ def identify(db, engine="vastbase"):
     return dict(engine=engine, version=version, compatibility=compatibility, encoding=encoding)
 
 
+def set_lock_timeout(cursor):
+    """Cap view-replacement lock waits to 2 s across PostgreSQL (lock_timeout) and Vastbase/openGauss (lockwait_timeout)."""
+    import psycopg2
+    for name, statement in (
+            ("lock_timeout", "SET LOCAL lock_timeout = '2s'"),
+            ("lockwait_timeout", "SET LOCAL lockwait_timeout = 2000")):
+        cursor.execute("SAVEPOINT lock_wait_cfg")
+        try:
+            cursor.execute(statement)
+        except psycopg2.Error:
+            cursor.execute("ROLLBACK TO SAVEPOINT lock_wait_cfg")
+        else:
+            cursor.execute("RELEASE SAVEPOINT lock_wait_cfg")
+            return name
+    raise ValueError("Database supports neither lock_timeout nor lockwait_timeout")
+
+
+def varchar_limits(ddl_text=None):
+    text = ddl_text if ddl_text is not None else DDL.read_text()
+    limits = {}
+    for match in re.finditer(r"CREATE\s+TABLE\s+([a-z_][a-z0-9_]*)\s*\((.*?)\);", text, re.DOTALL | re.IGNORECASE):
+        table, body = match.group(1), match.group(2)
+        cols = [(m.group(1), int(m.group(2)))
+                for m in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s+VARCHAR\((\d+)\)", body, re.MULTILINE | re.IGNORECASE)]
+        if cols:
+            limits[table] = cols
+    return limits
+
+
+def check_varchar_limits(stage, ddl_text=None):
+    """SQLite treats VARCHAR(N) as unbounded TEXT; enforce target column lengths before COPY."""
+    for table, cols in varchar_limits(ddl_text).items():
+        require(re.fullmatch(r"[a-z_][a-z0-9_]*", table), f"Invalid DDL table name: {table}")
+        exprs = []
+        for col, _ in cols:
+            require(re.fullmatch(r"[a-z_][a-z0-9_]*", col), f"Invalid DDL column name: {table}.{col}")
+            exprs.append(f'max(length("{col}"))')
+        actuals = stage.execute(f'SELECT {", ".join(exprs)} FROM "{table}"').fetchone()
+        for (col, limit), actual in zip(cols, actuals):
+            require(actual is None or actual <= limit,
+                    f"Column exceeds VARCHAR({limit}): {table}.{col} (max length {actual})")
+
+
 def probe(db):
     """All probe objects and writes are rolled back, including DDL."""
     from psycopg2 import IntegrityError, sql
@@ -78,6 +129,8 @@ def probe(db):
         with db.cursor() as c:
             c.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
             c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(name)))
+            c.execute("SET LOCAL statement_timeout = '3000ms'")
+            lock_parameter = set_lock_timeout(c)
             c.execute(DDL.read_text())
             c.execute(VIEWS.read_text())
             c.execute("CREATE TABLE probe_parent (id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
@@ -88,6 +141,9 @@ def probe(db):
             c.execute("SELECT label,payload FROM probe_parent WHERE id=%s", (0,))
             require(c.fetchone() == (label, payload), "Unicode/parameter/text roundtrip failed")
             copy_rows(c, "probe_parent", ((i, f"药物{i}", payload) for i in range(1, 101)))
+            c.execute('SELECT label FROM probe_parent WHERE id IN (0, 1, 2, 10) ORDER BY label COLLATE "C"')
+            ordered = [r[0] for r in c.fetchall()]
+            require(ordered == sorted(ordered), 'COLLATE "C" code-point ordering failed')
             c.execute("INSERT INTO probe_child VALUES (1,0)")
             for statement, params in (
                     ("INSERT INTO probe_parent VALUES (%s,%s,%s)", (0, "duplicate", payload)),
@@ -116,8 +172,10 @@ def probe(db):
             c.execute("SELECT count(*) FROM pg_namespace WHERE nspname=%s", (name,))
             require(c.fetchone()[0] == 0, "DDL rollback failed")
         db.rollback()
-        return dict(status="passed", checks=["target_ddl", "business_views", "unicode", "parameters", "text_json", "copy_batch",
-                    "unique", "foreign_key", "savepoint_rollback", "ddl_rollback", "pagination", "index_plan"], plan=plan)
+        return dict(status="passed", lock_parameter=lock_parameter,
+                    checks=["target_ddl", "business_views", "statement_timeout", "lock_timeout", "c_collation",
+                            "unicode", "parameters", "text_json", "copy_batch", "unique", "foreign_key",
+                            "savepoint_rollback", "ddl_rollback", "pagination", "index_plan"], plan=plan)
     finally:
         db.rollback()
 
@@ -143,7 +201,7 @@ def verify_target(c, manifest):
     require(edges == manifest["counts"]["edges_by_dataset"] and
             entities == manifest["counts"]["entities_by_dataset"], "Dataset count mismatch")
     c.execute("SELECT h.label,e.properties_json FROM edge e JOIN entity h ON h.id=e.target_id "
-              "WHERE e.source_id=%s AND e.relation='CONTAINS'", ("bencaodian:formula:si_jun_zi_tang",))
+              "WHERE e.source_id=%s AND e.relation='CONTAINS'", (vocab.SAMPLE_FORMULA,))
     composition = sorted(((r[0], json.loads(r[1])) for r in c.fetchall()), key=lambda r: r[1]["position"])
     require([(n, p["dosage_raw"]) for n, p in composition] ==
             [("人参", "9g"), ("白术", "9g"), ("茯苓", "9g"), ("甘草", "6g")], "Composition sample mismatch")
@@ -154,7 +212,7 @@ def verify_target(c, manifest):
 
 def verify_views(c, manifest):
     c.execute("SELECT herb_label,dosage_raw,role,position,quality_state FROM v_formula_composition "
-              "WHERE formula_id=%s ORDER BY position", ("bencaodian:formula:si_jun_zi_tang",))
+              "WHERE formula_id=%s ORDER BY position", (vocab.SAMPLE_FORMULA,))
     composition = [tuple(r) for r in c.fetchall()]
     require(composition == [("人参", "9g", "jun", 0, "consistent"), ("白术", "9g", "chen", 1, "consistent"),
                             ("茯苓", "9g", "zuo", 2, "consistent"), ("甘草", "6g", "shi", 3, "consistent")],
@@ -176,6 +234,7 @@ def import_release(db, release):
     schema = "qihuang_" + manifest["build_id"][:24]
     with closing(sqlite3.connect((release / "kg.sqlite").as_uri() + "?mode=ro", uri=True)) as stage:
         validate(stage, manifest)
+        check_varchar_limits(stage)
         try:
             with db.cursor() as c:
                 c.execute("SELECT count(*) FROM pg_namespace WHERE nspname=%s", (schema,))
@@ -193,7 +252,7 @@ def import_release(db, release):
                 # Views are replaceable, so a reused release also gets the current ones. Replacing a view locks out
                 # its readers until commit and a reused release may be live: do it last so the lock covers only the
                 # view check, and give up before readers queued behind it reach their 3 s statement timeout.
-                c.execute("SET LOCAL lock_timeout = '2s'")
+                set_lock_timeout(c)
                 c.execute(VIEWS.read_text())
                 result["views"] = verify_views(c, manifest)
             db.commit()
@@ -211,7 +270,7 @@ def main():
     parser.add_argument("--release", type=Path, help="Prepared directory; omit to run environment verification only")
     parser.add_argument("--report", type=Path, help="Default: var/<engine>-report.json")
     args = parser.parse_args()
-    args.config = args.config or ROOT / f"config/{args.engine}.json"
+    args.config = args.config or config_path(f"{args.engine}.json")
     args.report = args.report or ROOT / f"var/{args.engine}-report.json"
     report = dict(status="not_verified", checked_at=datetime.now(timezone.utc).isoformat(),
                   engine=args.engine, purpose="development" if args.engine == "postgresql" else "final_target",
