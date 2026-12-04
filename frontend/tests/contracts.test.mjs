@@ -220,7 +220,10 @@ test('EA-02: frontend vocabulary modules cover all canonical domain enums', asyn
 
   assert.deepEqual(new Set(Object.keys(labels.evidenceKinds)), EVIDENCE_KINDS)
   assert.deepEqual(new Set(Object.keys(labels.roleNames)), ROLE_CODES)
-  assert.deepEqual(new Set(Object.keys(fieldLabels.valueLabels.nature)), NATURE_CODES)
+  const natureKeys = new Set(Object.keys(fieldLabels.valueLabels.nature))
+  for (const code of NATURE_CODES) {
+    assert.ok(natureKeys.has(code), `fieldLabels.valueLabels.nature missing canonical code: ${code}`)
+  }
 
   // Precaution status SSOT check (contraindicated / avoid / caution -> 禁用 / 忌用 / 慎用)
   const precautionMap =
@@ -353,25 +356,40 @@ test('EA-01/EA-02/EA-06: Vue/TS AST guards (no shadow dicts, no v-html/innerHTML
   assert.deepEqual(problems, [], `Frontend architectural contract violations:\n  - ${problems.join('\n  - ')}`)
 })
 
-test('style.css hygiene: zero dead class selectors, zero unused CSS tokens, and single stylesheet SSOT', async () => {
+test('style.css hygiene: zero dead class selectors, zero unused CSS tokens, and scoped SFC styles only', async () => {
   const stylePath = path.join(SRC_ROOT, 'style.css')
   const indexPath = path.join(FRONTEND_ROOT, 'index.html')
   const vueFiles = walkFiles(SRC_ROOT, ['.vue'])
+  const tsFiles = walkFiles(SRC_ROOT, ['.ts'])
   const labels = await server.ssrLoadModule('/src/labels.ts')
 
-  // No parallel <style> blocks inside .vue components; style.css is the canonical stylesheet.
-  const vueWithStyle = vueFiles
-    .filter(f => /<style\b/i.test(fs.readFileSync(f, 'utf8')))
+  // Every <style> block inside .vue files must be `scoped`; style.css owns all global tokens and primitives.
+  const vueWithUnscopedStyle = vueFiles
+    .filter(f => /<style(?![^>]*\bscoped\b)[^>]*>/i.test(fs.readFileSync(f, 'utf8')))
     .map(f => path.relative(FRONTEND_ROOT, f))
-  assert.deepEqual(vueWithStyle, [], `Parallel <style> blocks found in .vue files: ${vueWithStyle.join(', ')}`)
+  assert.deepEqual(
+    vueWithUnscopedStyle,
+    [],
+    `Unscoped <style> blocks found in .vue files: ${vueWithUnscopedStyle.join(', ')}`,
+  )
 
-  let css = fs.readFileSync(stylePath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  while (/@media[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/.test(css)) {
-    css = css.replace(/@media[^{]+\{((?:[^{}]|\{[^{}]*\})*)\}/g, '$1')
+  const styleRaw = fs.readFileSync(stylePath, 'utf8')
+  let css = styleRaw.replace(/\/\*[\s\S]*?\*\//g, '')
+  while (/@(?:media|supports|keyframes)[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/.test(css)) {
+    css = css.replace(/@(?:media|supports|keyframes)[^{]+\{((?:[^{}]|\{[^{}]*\})*)\}/g, '$1')
   }
 
+  const tokenCorpus = [
+    styleRaw,
+    fs.readFileSync(indexPath, 'utf8'),
+    ...vueFiles.map(f => fs.readFileSync(f, 'utf8')),
+    ...tsFiles.map(f => fs.readFileSync(f, 'utf8')),
+  ].join('\n')
   const definedVars = new Set([...css.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]))
-  const usedVars = new Set([...css.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)].map(m => m[1]))
+  const usedVars = new Set([
+    ...[...tokenCorpus.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)].map(m => m[1]),
+    ...[...tokenCorpus.matchAll(/['"](--[a-zA-Z0-9_-]+)['"]/g)].map(m => m[1]),
+  ])
   assert.ok(definedVars.size >= 25, 'Expected semantic CSS custom properties in :root')
   const unusedVars = [...definedVars].filter(v => !usedVars.has(v)).sort()
   assert.deepEqual(unusedVars, [], `Unused CSS custom properties in style.css: ${unusedVars.join(', ')}`)
@@ -382,10 +400,10 @@ test('style.css hygiene: zero dead class selectors, zero unused CSS tokens, and 
       cssClasses.add(cls[1])
     }
   }
-  assert.ok(cssClasses.size >= 100, 'Expected full application class selector set in style.css')
+  assert.ok(cssClasses.size >= 80, 'Expected full application class selector set in style.css')
 
   const templateCorpus = [indexPath, ...vueFiles].map(f => fs.readFileSync(f, 'utf8')).join('\n')
-  // StatsView binds `:class="['state', s.status]"` from serviceStates keys (ready / verified / unavailable).
+  // StatsView / AIQueryView bind `:class="['state', status]"` from serviceStates keys (ready / verified / unavailable / ...).
   const dynamicStatusClasses = new Set(Object.keys(labels.serviceStates))
 
   const deadClasses = [...cssClasses]

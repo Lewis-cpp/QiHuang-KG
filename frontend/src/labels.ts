@@ -10,8 +10,20 @@ export const datasetNames: Record<string, string> = {
 } satisfies Record<DatasetId, string>
 
 export const reviewNames: Record<string, string> = {
-  editor_reviewed: '编辑已审核', draft: '草稿', needs_review: '待审核', unknown: '来源提供 · 未审核',
+  editor_reviewed: '编辑已审核', draft: '草稿', needs_review: '待审核', unknown: '未审核',
 } satisfies Record<ReviewStatus, string>
+
+export const categoryNames: Record<string, string> = {
+  Viridiplantae: '植物来源',
+  Metazoa: '动物来源',
+  Fungi: '真菌来源',
+  Algae: '藻类来源',
+  Mineral: '矿物来源',
+  'root of Membranous Milkvetch': '膜荚黄芪根',
+  'Medicinal flavor': '五味',
+  'Meridian tropism': '归经',
+  'Therapeutic nature': '四气',
+}
 
 export const evidenceKinds: Record<string, string> = {
   curated: '整理数据',
@@ -59,6 +71,9 @@ export function sectionTitle(relation: string, direction: Direction): string {
 
 export const label = (map: Record<string, string>, value: string | null | undefined) =>
   value == null ? '' : map[value] ?? value
+
+export const formatCategory = (value: string | null | undefined) =>
+  value == null || value === '' ? '' : categoryNames[value] ?? value
 
 export function formatPosition(position: unknown, positionSource?: unknown): string {
   return positionSource === 'target_id_order' || typeof position !== 'number' ? '—' : String(position + 1)

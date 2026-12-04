@@ -57,27 +57,51 @@ export function expansionText(e: Expansion): string {
   return e.truncated ? `共 ${n(e.total)} 条关系，仅显示 ${n(e.shown)} 条` : `共 ${n(e.total)} 条关系，已全部显示`
 }
 
-// Relation types differ by color and by line pattern; the legend repeats both with text.
-export const relationStyles: Record<string, { color: string; dash: number[] }> = {
-  CONTAINS: { color: '#2f6f5e', dash: [] },
-  ASSOCIATED_WITH_PATTERN: { color: '#b0623b', dash: [10, 5] },
-  CITED_IN: { color: '#7a5ca8', dash: [2, 4] },
-  HAS_HERBAL_PIECE: { color: '#2f74a8', dash: [14, 4, 3, 4] },
-  ASSOCIATED_WITH_TERM: { color: '#8f7417', dash: [5, 5] },
-  MAPPED_TO_ICD11: { color: '#a8456b', dash: [16, 4, 3, 4, 3, 4] },
-  HAS_MEDICINAL_PROPERTY: { color: '#5d7d2a', dash: [3, 3, 10, 3] },
+let cachedRootStyle: CSSStyleDeclaration | null = null
+
+export function cssVar(name: string, fallback: string): string {
+  if (typeof document === 'undefined' || typeof getComputedStyle === 'undefined') return fallback
+  if (!cachedRootStyle) cachedRootStyle = getComputedStyle(document.documentElement)
+  const value = cachedRootStyle.getPropertyValue(name).trim()
+  return value || fallback
 }
 
-export const typeStyles: Record<string, { color: string; shape: string }> = {
-  herb: { color: '#3f7d5d', shape: 'ellipse' },
-  formula: { color: '#8a5a2b', shape: 'round-rectangle' },
-  pattern: { color: '#b0623b', shape: 'diamond' },
-  text: { color: '#6b5ca5', shape: 'rectangle' },
-  tcm_term: { color: '#8f7417', shape: 'hexagon' },
-  patent_medicine: { color: '#2f74a8', shape: 'barrel' },
-  herbal_piece: { color: '#5d8a3a', shape: 'round-triangle' },
-  icd11_code: { color: '#a8456b', shape: 'tag' },
-  medicinal_property: { color: '#6f6f6f', shape: 'octagon' },
+function relationStyleEntry(token: string, fallback: string, dash: number[]) {
+  return {
+    get color() { return cssVar(token, fallback) },
+    dash,
+  }
+}
+
+function typeStyleEntry(token: string, fallback: string, shape: string) {
+  return {
+    get color() { return cssVar(token, fallback) },
+    shape,
+  }
+}
+
+// Relation types differ by mineral-ink hue (--qh-rel-*) and by stroke dash pattern; the legend repeats both with text.
+export const relationStyles: Record<string, { readonly color: string; dash: number[] }> = {
+  CONTAINS: relationStyleEntry('--qh-rel-contains', '#1B5E4F', []),
+  ASSOCIATED_WITH_PATTERN: relationStyleEntry('--qh-rel-associated_with_pattern', '#A8412B', [10, 5]),
+  CITED_IN: relationStyleEntry('--qh-rel-cited_in', '#58438E', [3, 4]),
+  HAS_HERBAL_PIECE: relationStyleEntry('--qh-rel-has_herbal_piece', '#426F25', [14, 4, 3, 4]),
+  ASSOCIATED_WITH_TERM: relationStyleEntry('--qh-rel-associated_with_term', '#826314', [6, 5]),
+  MAPPED_TO_ICD11: relationStyleEntry('--qh-rel-mapped_to_icd11', '#913258', [16, 4, 3, 4, 3, 4]),
+  HAS_MEDICINAL_PROPERTY: relationStyleEntry('--qh-rel-has_medicinal_property', '#235B82', [4, 3, 10, 3]),
+}
+
+// Nine entity types resolved from :root --qh-kind-<type>-node tokens with SSR/test fallbacks.
+export const typeStyles: Record<string, { readonly color: string; shape: string }> = {
+  herb: typeStyleEntry('--qh-kind-herb-node', '#246B49', 'ellipse'),
+  formula: typeStyleEntry('--qh-kind-formula-node', '#8A5021', 'round-rectangle'),
+  pattern: typeStyleEntry('--qh-kind-pattern-node', '#A33E2A', 'diamond'),
+  text: typeStyleEntry('--qh-kind-text-node', '#5A4791', 'rectangle'),
+  tcm_term: typeStyleEntry('--qh-kind-tcm_term-node', '#836617', 'hexagon'),
+  patent_medicine: typeStyleEntry('--qh-kind-patent_medicine-node', '#23618E', 'barrel'),
+  herbal_piece: typeStyleEntry('--qh-kind-herbal_piece-node', '#477529', 'round-triangle'),
+  icd11_code: typeStyleEntry('--qh-kind-icd11_code-node', '#94345B', 'tag'),
+  medicinal_property: typeStyleEntry('--qh-kind-medicinal_property-node', '#4B5C56', 'octagon'),
 }
 
 // The text list keeps the order edges joined the canvas: hop by hop, each hop in the API's order (spec §6.2).
