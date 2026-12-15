@@ -24,18 +24,15 @@ for _entry in (str(ROOT / "scripts"), str(ROOT)):
 import import_vastbase
 import project_graph
 import setup_postgres
+from private_files import is_private
 import setup_reader
 import setup_services
 import verify_environment
 from backend import services
 
-EXPECTED_EXAMPLE_BUILD = "4a2c7974dd94bd4cd5a695461d41ab8842f02ab00cb4e23efba02f5bf4dd9b87"
-FROZEN_SCRIPT_SHA256 = {
-    "scripts/import_core.py": "23f9b3b84fe53ad6f916ac2367b226b1298f295d3dd9cee8e155821e56c5e310",
-    "scripts/schema.sql": "14b9481400d4eefca85ec532778474ea70b0db0f7ab26f6e3c7a132592cec0f9",
-    "scripts/prepare_data.py": "e831e7ee086e2ab24d171f9b732b60642555b69932b10186a4fec6de9c29745a",
-    "scripts/schema-vastbase.sql": "866b2512633b3763f592f981f9e91fe04b3ce510167d4c260b5ef12019ff030a",
-}
+RELEASE = json.loads((ROOT / "tests/fixtures/release.json").read_text(encoding="utf-8"))
+EXPECTED_EXAMPLE_BUILD = RELEASE["build_id"]
+FROZEN_SCRIPT_SHA256 = RELEASE["scripts_sha256"]
 
 
 class PipelineGovernanceTests(unittest.TestCase):
@@ -77,6 +74,18 @@ class PipelineGovernanceTests(unittest.TestCase):
                     (cfg_dir / "postgresql.json", "postgresql"),
                     (cfg_dir / "postgresql.json", "postgresql"),
                 ])
+
+    def test_unrelated_roles_never_modified(self):
+        db = MagicMock()
+        plan = dict(role="other", database="demo", action="reuse", managed=False, conflicts=False)
+        with patch.object(setup_reader, "plan_reader", return_value=plan):
+            with self.assertRaisesRegex(ValueError, "Unmanaged role"):
+                setup_reader.grant(db, {"user": "other"}, [], adopt=True)
+            plan["conflicts"] = True
+            with self.assertRaisesRegex(ValueError, "ownership"):
+                setup_reader.grant(db, {"user": "other"}, [])
+        db.cursor.return_value.__enter__.return_value.execute.assert_not_called()
+        db.commit.assert_not_called()
 
     def test_connect_keys_whitelist_and_reader_guards(self):
         self.assertIs(setup_reader.CONNECT_KEYS, import_vastbase.CONNECT_KEYS)
@@ -145,7 +154,7 @@ class PipelineGovernanceTests(unittest.TestCase):
 
             target = Path(tmp) / "secret.json"
             setup_postgres.private_write(target, '{"ok": true}\n')
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(is_private(target))
             with patch("os.replace", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     setup_postgres.private_write(target, '{"corrupted": true}\n')
@@ -161,7 +170,7 @@ class PipelineGovernanceTests(unittest.TestCase):
                     imported.update(alias.name.split(".")[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     imported.add(node.module.split(".")[0])
-            allowed = set(sys.stdlib_module_names) | {"setup_postgres"}
+            allowed = set(sys.stdlib_module_names) | {"setup_postgres", "private_files"}
             self.assertTrue(imported <= allowed, f"{stdlib_script} imports non-stdlib modules: {imported - allowed}")
 
     def test_cli_secret_redaction_and_diagnostic_preservation(self):

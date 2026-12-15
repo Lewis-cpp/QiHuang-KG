@@ -152,7 +152,7 @@ test('useHealth tracks initial, verified, unverified, and network-failed model s
 
   const health = client.useHealth()
   assert.equal(health.modelStatus.value, null)
-  assert.equal(health.modelReady.value, true)
+  assert.equal(health.modelReady.value, false)
 
   await health.load()
   assert.equal(health.modelStatus.value, 'not_verified')

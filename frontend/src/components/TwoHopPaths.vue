@@ -8,9 +8,19 @@ import StateView from './StateView.vue'
 
 // spec §6.3: the two-hop template is answered by Neo4j; the wording stays the fixed note from the API.
 const LIMIT = 20
-const props = defineProps<{ herbId: string; herbLabel?: string }>()
+const props = defineProps<{ herbId: string; herbLabel?: string; busy: boolean }>()
 const emit = defineEmits<{ show: [page: RelationPage] }>()
 const offset = ref(0)
+const grouped = ref(false)
+const groups = computed(() => {
+  const map = new Map<string, string[]>()
+  for (const { node_ids: ids } of data.value?.paths ?? []) {
+    const list = map.get(ids[2]) ?? []
+    list.push(ids[1])
+    map.set(ids[2], list)
+  }
+  return [...map.entries()]
+})
 const { data, error, loading, load } = useLoader(signal =>
   get<RelationPage>(
     '/graph/paths',
@@ -40,12 +50,13 @@ function edgeRole(page: RelationPage, edgeId: string | undefined): string | null
   <section class="panel detail-section two-hop-panel" aria-labelledby="paths-heading">
     <div class="section-heading">
       <h2 id="paths-heading">
-        经方剂关联的证候<span v-if="data" class="count">{{ number(data.total) }}</span>
+        经方剂关联的证候 <span v-if="data" class="path-count">{{ number(data.total) }} 条路径，涉及 {{ number(data.pattern_count ?? 0) }} 个证候</span>
       </h2>
       <button
         v-if="data && data.paths.length"
         type="button"
         class="ghost-button"
+        :disabled="busy || loading"
         @click="emit('show', data)"
       >
         在图中显示本页 {{ data.paths.length }} 条路径
@@ -64,7 +75,14 @@ function edgeRole(page: RelationPage, edgeId: string | undefined): string | null
           起点中药：<strong>{{ sourceHerbName }}</strong>（中药 → 方剂 → 证候）。{{ data.note }}；这里仅列出数据中的关联，不表示该药治疗该证候。
         </p>
 
-        <ol class="path-rows" :start="data.offset + 1">
+        <button type="button" class="text-button" :aria-pressed="grouped" @click="grouped = !grouped">{{ grouped ? '逐条显示路径' : '本页按证候归组' }}</button>
+        <dl v-if="grouped" class="by-pattern">
+          <div v-for="[pattern, formulas] in groups" :key="pattern">
+            <dt><RouterLink class="text-link" :to="entityLink(pattern)">{{ data.nodes[pattern].label }}</RouterLink></dt>
+            <dd><RouterLink v-for="formula in formulas" :key="formula" class="chip" :to="entityLink(formula)">{{ data.nodes[formula].label }}</RouterLink></dd>
+          </div>
+        </dl>
+        <ol v-else class="path-rows" :start="data.offset + 1">
           <li v-for="(path, idx) in data.paths" :key="path.edge_ids.join()" class="path-row">
             <span class="path-index" aria-hidden="true">{{ data.offset + idx + 1 }}</span>
 
@@ -122,6 +140,10 @@ function edgeRole(page: RelationPage, edgeId: string | undefined): string | null
 </template>
 
 <style scoped>
+.path-count { font: 500 14px var(--qh-font-sans); color:var(--qh-ink-muted); }
+.by-pattern div, .by-pattern dd { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0; }
+.by-pattern div { padding:14px 0; border-top:1px solid var(--qh-border); }
+.by-pattern dt { min-width:140px; font-weight:600; }
 .paths-lead {
   margin-bottom: var(--qh-space-4);
 }

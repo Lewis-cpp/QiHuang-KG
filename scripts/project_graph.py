@@ -11,6 +11,7 @@ import hashlib
 import json
 import sys
 import time
+import secrets
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -141,16 +142,51 @@ def jsonable(node_map):
     return {key: getattr(value, "iso_format", lambda: value)() for key, value in node_map.items()}
 
 
+def content_digest(rows):
+    # Sort compact row hashes, retaining duplicates. Evidence array order is significant.
+    hashes = [hashlib.sha256(canonical(dict(row)).encode("utf-8")).digest() for row in rows]
+    return hashlib.sha256(b"".join(sorted(hashes))).hexdigest()
+
+
 def verify(session, build, nodes, edges):
-    node_ids = session.run("MATCH (n:Entity {build_id:$build}) RETURN n.id AS id", build=build).value("id")
-    edge_ids = session.run("MATCH (:Entity {build_id:$build})-[r:LINK {build_id:$build,scope:'full'}]->"
-                           "(:Entity {build_id:$build}) RETURN r.id AS id", build=build).value("id")
+    node_ids, edge_ids = [], []
+
+    def records(statement, ids):
+        for row in session.run(statement, build=build):
+            ids.append(row["id"])
+            yield row
+
+    node_sha = content_digest(records(
+        "MATCH (n:Entity {build_id:$build}) RETURN n.id AS id, n.type AS type, n.label AS label, "
+        "n.category AS category", node_ids))
+    edge_sha = content_digest(records(
+        "MATCH (s)-[r:LINK {build_id:$build,scope:'full'}]->(t) "
+        "RETURN r.id AS id, CASE WHEN s.build_id=$build AND s:Entity THEN s.id END AS source_id, "
+        "CASE WHEN t.build_id=$build AND t:Entity THEN t.id END AS target_id, r.relation AS relation, "
+        "r.quality_state AS quality_state, r.evidence_ids AS evidence_ids, r.role AS role, "
+        "r.position AS position, r.dosage_raw AS dosage_raw", edge_ids))
     expected = graph.id_digest([n["id"] for n in nodes], [e["id"] for e in edges])
     actual = graph.id_digest(node_ids, edge_ids)
+    expected_nodes, expected_edges = content_digest(nodes), content_digest(edges)
     checks = dict(node_count=len(node_ids) == len(nodes), edge_count=len(edge_ids) == len(edges),
-                  id_digest=actual == expected)
+                  id_digest=actual == expected, node_content=node_sha == expected_nodes,
+                  edge_content=edge_sha == expected_edges)
     return dict(checks=checks, node_count=len(node_ids), edge_count=len(edge_ids),
-                relational=dict(node_count=len(nodes), edge_count=len(edges), id_digest=expected), id_digest=actual)
+                relational=dict(node_count=len(nodes), edge_count=len(edges), id_digest=expected,
+                                node_sha256=expected_nodes, edge_sha256=expected_edges),
+                id_digest=actual, node_sha256=node_sha, edge_sha256=edge_sha)
+
+
+def publish(tx, staging, build, result, projected_at, sample_sha):
+    # Publish two pointers atomically. In-flight readers stay pinned to their old physical generation.
+    tx.run("MERGE (p:Projection {build_id:$build,scope:'bootstrap'}) SET p.source_sha256=$sha, "
+           "p.generation=$staging, p.complete=true, p.node_count=$nodes, p.edge_count=$edges",
+           build=build, staging=staging, sha=sample_sha, nodes=result["sample_nodes"], edges=result["sample_edges"]).consume()
+    tx.run("MERGE (p:Projection {build_id:$build,scope:'full'}) SET p.complete=true, p.node_count=$nodes, "
+           "p.edge_count=$edges, p.id_digest=$digest, p.projected_at=$at, p.node_sha256=$ns, "
+           "p.edge_sha256=$es, p.generation=$staging",
+           build=build, staging=staging, nodes=result["node_count"], edges=result["edge_count"], digest=result["id_digest"],
+           at=projected_at, ns=result["node_sha256"], es=result["edge_sha256"]).consume()
 
 
 def memory(session):
@@ -179,26 +215,29 @@ def project(rebuild):
             "MATCH (p:Projection {build_id:$build,scope:'bootstrap',complete:true}) RETURN count(p) AS n",
             build=build).single()["n"]
         if marker and marker["p"].get("complete") is True and not rebuild:
-            result = verify(session, build, nodes, edges)
+            result = verify(session, marker["p"].get("generation", build), nodes, edges)
             require(all(result["checks"].values()), "Existing projection differs from PostgreSQL; rerun with --rebuild")
             if not boot_ready:
                 write_bootstrap(session, build, sample_nodes, sample_edges)
             return dict(status="reused", build_id=build, **result, projection=jsonable(marker["p"]), heap=memory(session))
-        # Readers get 503 projection_not_ready until verification passes again.
-        session.run("MERGE (p:Projection {build_id:$build,scope:'full'}) SET p.complete=false", build=build).consume()
+        # Always use a new namespace, even if an interrupted projection of this batch exists.
+        staging = secrets.token_hex(32)
+        archived = marker["p"].get("generation", build) if marker else None
+        print(f"Building graph generation {staging}", file=sys.stderr, flush=True)
         write_started = time.monotonic()
-        write(session, build, nodes, edges)
-        write_bootstrap(session, build, sample_nodes, sample_edges)
+        write(session, staging, nodes, edges)
+        write_bootstrap(session, staging, sample_nodes, sample_edges)
         write_seconds = time.monotonic() - write_started
-        result = verify(session, build, nodes, edges)
-        require(all(result["checks"].values()), f"Projection verification failed: {result['checks']}")
+        result = verify(session, staging, nodes, edges)
+        require(all(result["checks"].values()), f"Projection verification failed for {staging}: {result['checks']}")
         projected_at = datetime.now(timezone.utc).isoformat()
-        session.run("MATCH (p:Projection {build_id:$build,scope:'full'}) SET p.complete=true, p.node_count=$nodes, "
-                    "p.edge_count=$edges, p.id_digest=$digest, p.projected_at=$at",
-                    build=build, nodes=result["node_count"], edges=result["edge_count"], digest=result["id_digest"],
-                    at=projected_at).consume()
+        payload = dict(nodes=sample_nodes, edges=sample_edges, build_id=build, scope="bootstrap")
+        sample_sha = hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()
+        result.update(sample_nodes=len(sample_nodes), sample_edges=len(sample_edges), generation=staging)
+        session.execute_write(publish, staging, build, result, projected_at, sample_sha)
         heap = memory(session)
-    return dict(status="projected", build_id=build, **result, projected_at=projected_at, batch_size=BATCH,
+    return dict(status="projected", build_id=build, archived_build=archived if marker or boot_ready else None,
+                **result, projected_at=projected_at, batch_size=BATCH,
                 seconds=dict(read=round(read_seconds, 1), write=round(write_seconds, 1),
                              total=round(time.monotonic() - started, 1)), heap=heap)
 
@@ -208,6 +247,8 @@ def prune(old):
     require(old != build, "Refusing to prune the batch selected in config/app.json")
     removed = 0
     with services.graph() as session:
+        require(not session.run("MATCH (p:Projection {generation:$old,complete:true}) RETURN p LIMIT 1",
+                                old=old).single(), "Refusing to prune a published generation")
         while True:
             count = session.execute_write(lambda tx: tx.run(
                 "MATCH (n:Entity {build_id:$old}) WITH n LIMIT $batch DETACH DELETE n RETURN count(*) AS n",

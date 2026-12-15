@@ -14,11 +14,11 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from import_core import ROOT, TABLES, build as build_core, canonical, digest, normalize, pointer, require, write_json
+from import_core import ROOT, TABLES, build as build_core, canonical, digest, normalize, pinyin_key, pointer, require, write_json
 
 RAW = ROOT / "datasets/raw/tcm-mkg"
 DDL = ROOT / "scripts/schema-vastbase.sql"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 FILES = {
     "D1_TCM_terminology.tsv": "TCMT_ID Chinese_group English_group Chinese_term Pinyin_term Chinese_synonyms English_term Synonyms English_definition_description",
     "D2_Chinese_patent_medicine.tsv": "CPM_ID Chinese_patent_medicine Pinyin_term Routes_of_administration",
@@ -109,7 +109,7 @@ def summaries(db):
 
 
 def import_tcm(db, raw, hashes):
-    meta = json.loads((raw / "_record.json").read_text())["metadata"]
+    meta = json.loads((raw / "_record.json").read_text(encoding="utf-8"))["metadata"]
     db.execute("INSERT INTO dataset VALUES (?,?,?,?,?,?)", ("tcm-mkg", meta["title"], meta["version"],
                "https://doi.org/" + meta["doi"], meta["license"]["id"],
                "; ".join(x["name"] for x in meta["creators"])))
@@ -134,7 +134,8 @@ def import_tcm(db, raw, hashes):
         attrs = ({"code": key} if kind == "icd11_code" else
                  {"class": category, "name": label} if kind == "medicinal_property" else
                  {k: v if v.strip() else None for k, v in fields.items()})
-        search = normalize("\n".join([label, *doc["aliases"], fields.get("Pinyin_term", ""),
+        search = pinyin_key(fields.get("Pinyin_term"))
+        search += normalize("\n".join([label, *doc["aliases"], fields.get("Pinyin_term", ""),
                                     fields.get("English_term", "")]))
         db.execute("INSERT INTO entity VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (eid, "tcm-mkg", kind,
                    key, label.strip(), key, category, normalize(label), search, canonical(attrs),
@@ -252,7 +253,7 @@ def build(raw=RAW, releases=ROOT / "var/prepared"):
         stage.mkdir()
         with closing(sqlite3.connect(stage / "kg.sqlite")) as db:
             db.execute("PRAGMA foreign_keys=ON")
-            db.executescript(DDL.read_text())
+            db.executescript(DDL.read_text(encoding="utf-8"))
             with db, closing(sqlite3.connect(core_dir / "kg.sqlite")) as baseline:
                 core_hashes = {}
                 for table in TABLES:
@@ -284,10 +285,10 @@ def build(raw=RAW, releases=ROOT / "var/prepared"):
             write_json(stage / "report.json", report)
         reused = release.exists()
         if reused:
-            existing = json.loads((release / "manifest.json").read_text())
+            existing = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
             require(all(existing[k] == v for k, v in identity.items()), "Existing identity mismatch")
             require(existing["table_sha256"] == manifest["table_sha256"], "Nonreproducible content")
-            require(existing["report_sha256"] == digest(json.loads((release / "report.json").read_text()))
+            require(existing["report_sha256"] == digest(json.loads((release / "report.json").read_text(encoding="utf-8")))
                     == manifest["report_sha256"], "Report mismatch")
             with closing(sqlite3.connect(release.as_uri() + "/kg.sqlite?mode=ro", uri=True)) as db:
                 validate(db, existing)

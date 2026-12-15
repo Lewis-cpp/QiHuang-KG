@@ -6,7 +6,7 @@ import { cssVar, relationStyles, typeStyles } from '../graph'
 
 export type Selection = { kind: 'node' | 'edge'; id: string } | null
 
-const props = defineProps<{ canvas: Canvas; centerId: string; selected: Selection }>()
+const props = defineProps<{ canvas: Canvas; centerId: string; selected: Selection; overlayEdges: Set<string> }>()
 const emit = defineEmits<{ node: [id: string]; edge: [id: string] }>()
 const container = ref<HTMLElement | null>(null)
 let cy: Core | null = null
@@ -50,6 +50,7 @@ function elements(): ElementDefinition[] {
         dash: dash.length ? dash : [1, 0],
       },
       classes: [
+        props.overlayEdges.has(e.id) ? 'path-added' : '',
         dash.length ? 'dashed' : '',
         e.quality_state === 'conflicting' ? 'conflicting' : '',
       ].filter(Boolean).join(' '),
@@ -190,6 +191,18 @@ function buildStylesheet(): cytoscape.StylesheetJson {
       },
     },
     {
+      selector: 'edge.path-added',
+      style: { 'line-style': 'dashed', 'line-dash-pattern': [6, 4], 'line-color': '#b47824', 'target-arrow-color': '#b47824', width: 2.4 },
+    },
+    {
+      selector: 'node.quiet',
+      style: { 'min-zoomed-font-size': 18 },
+    },
+    {
+      selector: 'node.quiet.spotlight-active, node.quiet.spotlight-neighbor, node.quiet:selected',
+      style: { 'min-zoomed-font-size': 0 },
+    },
+    {
       selector: 'edge:selected',
       style: {
         width: 3.4,
@@ -254,6 +267,7 @@ function clearSpotlight() {
 function runLayout(options: { fit?: boolean; smooth?: boolean; lockNodes?: cytoscape.NodeCollection } = {}) {
   if (!cy) return
   const instance = cy
+  if (pendingZoom !== null) cancelZoom()
   const { fit = true, smooth = false, lockNodes } = options
   const animate = smooth && !prefersReducedMotion() ? 'end' : false
   if (lockNodes && lockNodes.nonempty()) lockNodes.lock()
@@ -367,31 +381,49 @@ function highlight() {
   if (!cy) return
   cy.elements(':selected').unselect()
   if (props.selected) cy.getElementById(props.selected.id).select()
+  const nodes = cy.nodes()
+  nodes.removeClass('quiet')
+  if (nodes.length > 27) {
+    const chosen = cy.elements(':selected')
+    const nearby = props.selected?.kind === 'edge' ? chosen.edges().connectedNodes() : chosen.nodes().neighborhood().nodes()
+    const visible = chosen.union(nearby.slice(0, 12)).union(cy.nodes('.center'))
+    nodes.difference(visible).addClass('quiet')
+  }
+}
+
+// Accumulate rapid taps from the requested scale. A direct gesture takes over immediately.
+let pendingZoom: number | null = null
+const zoomPercent = ref(100)
+function cancelZoom() {
+  pendingZoom = null
+  cy?.stop(true)
 }
 
 function zoomBy(factor: number) {
   if (!cy) return
-  const target = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor))
+  const target = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), (pendingZoom ?? cy.zoom()) * factor))
+  cancelZoom()
   const center = { x: cy.width() / 2, y: cy.height() / 2 }
   if (prefersReducedMotion()) {
     cy.zoom({ level: target, renderedPosition: center })
     return
   }
-  cy.stop()
+  pendingZoom = target
   cy.animate({
     zoom: { level: target, renderedPosition: center },
-    duration: 150,
+    duration: 195,
+    complete: () => { if (pendingZoom === target) pendingZoom = null },
     easing: 'ease-out-cubic',
   })
 }
 
 function fit() {
   if (!cy) return
+  cancelZoom()
   if (prefersReducedMotion()) {
     cy.fit(undefined, FIT_PADDING)
     return
   }
-  cy.stop()
   cy.animate({
     fit: { eles: cy.elements(), padding: FIT_PADDING },
     duration: 180,
@@ -418,6 +450,8 @@ onMounted(() => {
     selectionType: 'single',
   })
 
+  cy.on('zoom', () => { if (cy) zoomPercent.value = Math.round(cy.zoom() * 100) })
+  cy.on('tapstart scrollzoom pinchzoom', () => { if (pendingZoom !== null) cancelZoom() })
   cy.on('tap', 'node', event => emit('node', event.target.id()))
   cy.on('tap', 'edge', event => emit('edge', event.target.id()))
 
@@ -429,7 +463,9 @@ onMounted(() => {
     cy.batch(() => {
       cy!.elements().removeClass('spotlight-active spotlight-neighbor spotlight-dim')
       cy!.elements().not(hood).addClass('spotlight-dim')
-      hood.not(hovered).addClass('spotlight-neighbor')
+      const neighbors = hood.not(hovered)
+      neighbors.edges().addClass('spotlight-neighbor')
+      neighbors.nodes().slice(0, 12).addClass('spotlight-neighbor')
       hovered.addClass('spotlight-active')
     })
   })
@@ -448,8 +484,17 @@ onMounted(() => {
   })
 
   if (typeof ResizeObserver !== 'undefined' && container.value) {
+    let width = container.value.clientWidth
+    let height = container.value.clientHeight
     resizeObserver = new ResizeObserver(() => {
-      cy?.resize()
+      const el = container.value
+      if (!el || !cy || !el.clientWidth || !el.clientHeight) return
+      if (width === el.clientWidth && height === el.clientHeight) return
+      width = el.clientWidth
+      height = el.clientHeight
+      cancelZoom()
+      cy.resize()
+      cy.fit(undefined, FIT_PADDING)
     })
     resizeObserver.observe(container.value)
   }
@@ -468,6 +513,7 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
+  zoomPercent,
   zoomIn: () => zoomBy(1.25),
   zoomOut: () => zoomBy(0.8),
   fit,

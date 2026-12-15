@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { medicinalPropertyLabels } from '../fieldLabels'
 import { computed } from 'vue'
 import type { EntityHit } from '../api/types'
 import { datasetNames, formatCategory, label, reviewNames, typeNames } from '../labels'
@@ -19,13 +20,16 @@ const reviewText = computed(() => {
   <li class="hit-item">
     <div class="hit-main">
       <h3 class="hit-heading">
-        <RouterLink class="hit-title" :to="`/entity/${encodeURIComponent(item.id)}`">{{ item.label }}</RouterLink>
+        <RouterLink class="hit-title" :to="`/entity/${encodeURIComponent(item.id)}`">{{ item.type === 'medicinal_property' && medicinalPropertyLabels[item.label] ? medicinalPropertyLabels[item.label] + ' · ' : '' }}{{ item.label }}</RouterLink>
         <span class="tag hit-kind" :data-kind="item.type">{{ label(typeNames, item.type) }}</span>
       </h3>
       <p class="hit-meta">
         <template v-if="categoryText">
           <span class="hit-category">{{ categoryText }}</span>
           <span class="meta-sep" aria-hidden="true">·</span>
+        </template>
+        <template v-if="item.match?.field === 'pinyin'">
+          <span class="match">拼音匹配 {{ item.match.text }}</span><span class="meta-sep" aria-hidden="true">·</span>
         </template>
         <template v-if="aliasMatch">
           <span class="match">别名命中：{{ aliasMatch }}</span>
@@ -46,7 +50,19 @@ const reviewText = computed(() => {
 </template>
 
 <style scoped>
+.hit-title::after { content:""; position:absolute; inset:0; border-radius:10px; }
+.graph-jump { position:relative; z-index:1; padding:6px 0; }
+.hit-item:focus-within { background:var(--qh-primary-soft); }
+@media (prefers-reduced-motion:no-preference) {
+  .hit-item:active { scale:.992; transition-duration:80ms; }
+  .hit-item { animation:hit-in 230ms var(--qh-ease-out) backwards; }
+  .hit-item:nth-child(2) { animation-delay:25ms; }
+  .hit-item:nth-child(3) { animation-delay:45ms; }
+  .hit-item:nth-child(n+4) { animation-delay:65ms; }
+  @keyframes hit-in { from {opacity:.25; transform:translateY(5px);} }
+}
 .hit-item {
+  position:relative;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -55,7 +71,7 @@ const reviewText = computed(() => {
   margin: 0 calc(-1 * var(--qh-space-2));
   border-bottom: 1px solid var(--qh-border-subtle);
   border-radius: var(--qh-radius-sm);
-  transition: background-color var(--qh-dur) var(--qh-ease-out);
+  transition:var(--qh-transition);
 }
 
 .hit-item:last-child {
@@ -142,12 +158,9 @@ const reviewText = computed(() => {
   }
 
   .hit-source {
-    flex-direction: row;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--qh-space-2);
-    width: 100%;
-    text-align: left;
+    flex-shrink:0;
+    font-size:12px;
+    margin-top:4px;
   }
 }
 </style>

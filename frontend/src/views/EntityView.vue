@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { get, useLoader } from '../api/client'
 import type { EntityDetail } from '../api/types'
+import { medicinalPropertyLabels } from '../fieldLabels'
 import { attributeSections } from '../attributes'
 import {
   formatCategory,
@@ -173,10 +174,11 @@ function jumpTo(targetId: string, parentId?: string) {
   <h1 v-if="!data" class="page-title" tabindex="-1">实体详情</h1>
   <StateView :loading="loading" :error="error" invalid-is-not-found not-found-text="未找到该实体，链接可能已失效。" @retry="load">
     <template v-if="data && sections">
-      <header class="page-header entity-page-header">
+      <header class="page-header entity-page-header folio" :data-plate="['text', 'tcm_term', 'icd11_code'].includes(data.type) ? 'study' : 'pharmacy'">
+        <span class="folio-kicker">条目 · 知识档案</span>
         <div class="page-header__main">
           <h1 tabindex="-1">
-            {{ data.label }}<span class="tag" :data-kind="data.type">{{ label(typeNames, data.type) }}</span>
+            {{ data.type === 'medicinal_property' && medicinalPropertyLabels[data.label] ? medicinalPropertyLabels[data.label] + ' · ' : '' }}{{ data.label }}<span class="tag"  :data-kind="data.type">{{ label(typeNames, data.type) }}</span>
           </h1>
 
           <div class="page-header__actions">
@@ -688,5 +690,19 @@ function jumpTo(targetId: string, parentId?: string) {
   .page-header__actions .ghost-button {
     flex: 1 1 auto;
   }
+}
+
+.attr-panel { background:linear-gradient(to right,#f7f4e9 0,#f7f4e9 4px,var(--qh-surface) 4px); }
+.attr-panel .kv-dl > div { padding:13px 10px; border-color:#ebe9de; }
+.attr-panel .kv-dl > div:hover { background:#f5f7f0; }
+.attr-panel .kv-dl dt { font-size:14px; font-weight:500; color:#526759; }
+.attr-panel .kv-dl dd { line-height:1.85; }
+@media (min-width:961px) {
+  .monograph-layout.has-toc { grid-template-columns:minmax(0,1fr) 238px; }
+  .monograph-toc { top:90px; max-height:calc(100vh - 106px); overflow:auto; }
+  .toc-card { border:1px solid #e1dfd1; border-radius:14px; background:#fffdf6; padding:16px 14px; }
+  .toc-title { padding:0 10px 12px; border-bottom:1px solid #e2ddcd; color:#214739; font: bold 20px KaiTi,var(--qh-font-serif); }
+  .toc-btn { font-size:14px; }
+  .toc-btn.is-active { color:#fdfbf0; background:#1b5345; }
 }
 </style>

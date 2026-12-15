@@ -34,8 +34,8 @@ function reloadBatch() {
                 y="32.5"
                 text-anchor="middle"
                 fill="#FFFEFA"
-                font-family="Noto Serif CJK SC, Source Han Serif SC, Songti SC, STSong, Georgia, serif"
-                font-size="24.5"
+                font-family="KaiTi, STKaiti, Noto Serif CJK SC, Source Han Serif SC, Songti SC, STSong, Georgia, serif"
+                font-size="28"
                 font-weight="700"
               >岐</text>
             </svg>
@@ -44,13 +44,24 @@ function reloadBatch() {
         </RouterLink>
 
         <nav aria-label="页面导航">
-          <RouterLink to="/" :class="{ active: route.path === '/' }">检索</RouterLink>
-          <RouterLink to="/ai" active-class="active">AI 条件查询</RouterLink>
-          <RouterLink to="/datasets" active-class="active">数据来源</RouterLink>
-          <RouterLink to="/stats" active-class="active">数据统计</RouterLink>
+          <RouterLink to="/" :class="{ active: route.path === '/' || route.path.startsWith('/entity/') || route.path.startsWith('/evidence/') }">
+            <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>知识检索
+          </RouterLink>
+          <RouterLink to="/graph/bencaodian%3Aformula%3Asi_jun_zi_tang" :class="{ active: route.path.startsWith('/graph/') }">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10 8-4 7m8-7 4 7M8 18h8"/></svg>关系图谱
+          </RouterLink>
+          <RouterLink to="/ai" active-class="active">
+            <svg viewBox="0 0 24 24"><path d="M10 3c0 6 3 9 9 9-6 0-9 3-9 9 0-6-3-9-9-9 6 0 9-3 9-9ZM19 2v6m-3-3h6"/></svg>AI 条件查询
+          </RouterLink>
+          <RouterLink to="/datasets" active-class="active">
+            <svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5q-6-2-10 1v15"/></svg>数据来源
+          </RouterLink>
+          <RouterLink to="/stats" active-class="active">
+            <svg viewBox="0 0 24 24"><path d="M3 21h18M5 17v-6m7 6V3m7 14V8"/></svg>数据统计
+          </RouterLink>
         </nav>
 
-        <span class="header-meta">v0.3 · 双源循证</span>
+        <span class="header-meta">中医药知识库</span>
       </div>
     </header>
 
@@ -59,7 +70,7 @@ function reloadBatch() {
         <span>数据已更新到新批次，请刷新。</span>
         <button type="button" class="ghost-button" @click="reloadBatch">刷新</button>
       </div>
-      <main>
+      <main :key="route.path" class="page-arrive">
         <RouterView :key="route.path" />
       </main>
     </div>

@@ -2,9 +2,11 @@
 
 from contextlib import contextmanager
 import hashlib
+import base64
 import json
 import logging
 import os
+from private_files import protect, dpapi, deepseek_key_file
 import threading
 import time
 from datetime import datetime, timezone
@@ -49,7 +51,18 @@ def settings():
             url.query or url.fragment or (url.scheme == "http" and not local)):
         raise ServiceError("invalid_model_config", "模型 API 地址需要 HTTPS，本机服务可使用 HTTP")
     model = raw_model
-    raw_key = os.environ.get(key_env) or data.get("api_key")
+    if data.get("credential_store") not in (None, "windows_dpapi"):
+        raise ServiceError("invalid_model_config", "未识别的模型凭据存储方式")
+    if data.get("credential_store") == "windows_dpapi":
+        if base != "https://api.deepseek.com":
+            raise ServiceError("invalid_model_config", "受保护的 DeepSeek 凭据仅允许使用官方接口")
+        try:
+            sealed = deepseek_key_file().read_text(encoding="ascii").strip()
+            raw_key = dpapi(base64.b64decode(sealed, validate=True), decrypt=True).decode("ascii")
+        except (OSError, ValueError):
+            raise ServiceError("model_not_configured", "当前 Windows 账户无法读取本机 DeepSeek 凭据") from None
+    else:
+        raw_key = os.environ.get(key_env) or data.get("api_key")
     if raw_key is not None and not isinstance(raw_key, str):
         raise ServiceError("invalid_model_config", "模型服务凭据格式无效")
     key = raw_key or None
@@ -67,7 +80,8 @@ def settings():
     if not 1 <= timeout <= 60 or not 32 <= tokens <= 4096:
         raise ServiceError("invalid_model_config", "模型超时或输出上限超出允许范围")
     fingerprint = hashlib.sha256(json.dumps([base, model, key, timeout, tokens]).encode()).hexdigest()
-    return dict(base_url=base, model=model, api_key=key, timeout=timeout, tokens=tokens, fingerprint=fingerprint)
+    return dict(base_url=base, model=model, api_key=key, timeout=timeout, tokens=tokens, fingerprint=fingerprint,
+                protected=data.get("credential_store") == "windows_dpapi")
 
 
 def status():
@@ -75,6 +89,10 @@ def status():
         selected = settings()
     except ServiceError as error:
         return dict(status="not_configured", code=error.code, message=str(error))
+    return verification_status(selected)
+
+
+def verification_status(selected):
     path = ROOT / "var/model-verification.json"
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
@@ -89,16 +107,23 @@ def status():
 def complete_json(system, content, log=None):
     """Return (parsed JSON object, call metadata); `log` adds endpoint/prompt_version/question to the call log."""
     selected = settings()
+    if (log or {}).get("endpoint") in ("query", "explain") and selected.get("protected"):
+        if verification_status(selected)["status"] != "verified":
+            raise ServiceError("model_not_configured", "当前模型配置尚未通过真实验证，可使用本地条件检索")
     payload = dict(model=selected["model"], messages=[dict(role="system", content=system),
                    dict(role="user", content=content)], response_format={"type": "json_object"},
                    max_completion_tokens=selected["tokens"])
+    if selected["base_url"] in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        payload["max_tokens"] = payload.pop("max_completion_tokens")
+        payload["thinking"] = {"type": "disabled"}
+        payload["temperature"] = 0
     headers = {"Authorization": "Bearer " + selected["api_key"]} if selected["api_key"] else {}
     with slot():
         entry = {"endpoint": "verify", "prompt_version": None, "question": None, **(log or {})}
         started, data, response, call_status = time.monotonic(), {}, None, "failed"
         try:
             try:
-                client = httpx.Client(timeout=selected["timeout"], follow_redirects=False)
+                client = httpx.Client(timeout=selected["timeout"], follow_redirects=False, trust_env=False)
             except ValueError:
                 raise ServiceError("model_unavailable", "代理配置无效，请检查 all_proxy 等环境变量") from None
             with client:
@@ -111,15 +136,25 @@ def complete_json(system, content, log=None):
             result = json.loads(choice["message"]["content"])
             if not isinstance(result, dict):
                 raise ValueError()
+            model = data.get("model") or selected["model"]
+            usage = data.get("usage")
+            if not isinstance(model, str) or (usage is not None and not isinstance(usage, dict)):
+                raise ValueError()
+            # The public API only needs aggregate token counts.
+            totals = {k: v for k, v in (usage or {}).items() if k in
+                      ("prompt_tokens", "completion_tokens", "total_tokens") and type(v) is int and v >= 0}
             call_status = "ok"
-            return result, dict(model=data.get("model", selected["model"]), usage=data.get("usage"),
+            return result, dict(model=model, usage=totals or None,
                                 request_id=request_id(data, response))
         except ServiceError as error:
             call_status = error.code
             raise
         except httpx.HTTPStatusError as error:
             call_status = "model_http_error"
-            raise ServiceError("model_http_error", f"模型服务返回 HTTP {error.response.status_code}") from None
+            code = error.response.status_code
+            reason = {401: "模型凭据无效，请联系管理员更新配置", 402: "模型账户余额不足，可改用本地条件检索",
+                      429: "模型调用频率受限，请稍后再试"}.get(code, f"模型服务返回 HTTP {code}")
+            raise ServiceError("model_http_error", reason) from None
         except httpx.RequestError:
             call_status = "model_unavailable"
             raise ServiceError("model_unavailable", "模型服务连接失败或超时") from None
@@ -140,14 +175,15 @@ def request_id(data, response):
 
 
 def record(entry):
-    entry = dict(at=datetime.now(timezone.utc).isoformat(), **entry)
-    if entry["question"]:
-        entry["question"] = entry["question"][:80]
+    # Do not log questions, generated content, validation details, or raw provider payloads.
+    fields = ("endpoint", "prompt_version", "status", "attempt", "request_id", "model", "elapsed_ms")
+    event = {key: entry[key] for key in fields if key in entry}
+    event["at"] = datetime.now(timezone.utc).isoformat()
     try:
         CALL_LOG.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(CALL_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError as error:
+            protect(CALL_LOG)
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except (OSError, ValueError, TypeError) as error:
         logging.getLogger(__name__).warning("Model call log not written: %s", type(error).__name__)

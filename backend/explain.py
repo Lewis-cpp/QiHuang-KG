@@ -30,6 +30,8 @@ CLAUSE_SPLIT = re.compile(r'[，。；：！？,;:]')
 ROLE_MARKER = re.compile(r'(?<=[为作])[君臣佐使]{1,2}|[君臣佐使]{1,2}(?=[药以])')
 # 数字+单位 and 汉字数字+单位; “两味药” has no leading number, so 两 alone is no dosage.
 DOSAGE = re.compile(r'\d+(?:\.\d+)?\s*(?:g|克|钱|两|枚|片|pieces)|[一二三四五六七八九十百半两]+\s*(?:钱|两|枚|片|克)')
+BOOK_TITLE = re.compile(r'《[^《》]+》')
+SOURCE_CLAIM = re.compile(r'出自|出于|见于|载于|源自|收录于|始见|记载于|出处[是为：:]')
 
 
 class SentenceOut(BaseModel):
@@ -129,7 +131,8 @@ def gather(entity_id, build_id=None):
         # The lexicon is only usable inside this transaction; everything else is plain Python data.
         lexicon_bundle = vocabularies(c, materials, composition, herb_aliases, build)
 
-    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials, **lexicon_bundle)
+    return dict(entity_id=entity_id, label=entity['label'], build_id=build, materials=materials,
+                source_chapter=attributes.get('source_chapter'), **lexicon_bundle)
 
 
 _LEXICON_LOCK = threading.Lock()
@@ -174,7 +177,7 @@ def vocabularies(c, materials, composition, herb_aliases, build=None):
         label = row['label']
         role = composition_role(row)
         dosage = normalize_dosage(row['properties'].get('dosage_raw') or '')
-        info = dict(role=role, dosage=dosage or None)
+        info = dict(herb_id=row['id'], role=role, dosage=dosage or None)
         for name in [label] + [n for n in herb_aliases.get(row['id'], []) if len(n) >= 2]:
             name_info[name] = info
             allowed.add(name)
@@ -233,6 +236,9 @@ def clauses(text):
 def role_markers(text):
     markers = {}
     for match in ROLE_MARKER.finditer(text):
+        # “皆为君子之品” describes the name of the formula, not an ingredient's role.
+        if match.group() == '君' and text.startswith('子', match.end()):
+            continue
         markers[match.span()] = set(match.group())
     return [(start, end, chars) for (start, end), chars in markers.items()]
 
@@ -287,17 +293,19 @@ def structure_reasons(output, bundle):
 
 def content_reasons(parsed, bundle):
     problems = []
+    materials = {m['ref']: m for m in bundle['materials']}
     index = 0
     for section in parsed.sections:
         for sentence in section.sentences:
             index += 1
-            problems += sentence_problems(f'第 {index} 句', sentence.text, bundle)
+            cited = [materials[ref] for ref in dict.fromkeys(sentence.citations)]
+            problems += sentence_problems(f'第 {index} 句', sentence.text, bundle, cited, section.heading)
     for i, note in enumerate(parsed.insufficient, 1):
         problems += sentence_problems(f'资料不足第 {i} 条', note, bundle)
     return problems
 
 
-def sentence_problems(where, text, bundle):
+def sentence_problems(where, text, bundle, cited=None, heading=None):
     problems = []
     masked = mask_formulas(text, bundle['formula_names'])
     occurrences = [(start, start + len(name), name) for start, name in scan_names(masked, bundle['lexicon'])]
@@ -306,6 +314,55 @@ def sentence_problems(where, text, bundle):
             problems.append(f'{where}提到的“{name}”不在本方材料中')
     problems += role_problems(where, masked, occurrences, bundle)
     problems += dosage_problems(where, masked, occurrences, bundle)
+    if cited is not None:
+        problems += citation_problems(where, text, masked, occurrences, bundle, cited, heading)
+    return problems
+
+
+def citation_problems(where, text, masked, occurrences, bundle, cited, heading):
+    """Only material cited by this sentence can support its identifiable claims."""
+    problems = []
+    ingredients = {m['herb_id']: m for m in cited if m['kind'] == 'composition'}
+    sources = [m['text'] for m in cited if m['kind'] == 'source']
+    for _, _, name in occurrences:
+        info = bundle['name_info'].get(name)
+        # Match aliases by entity ID. A passing mention in the description cannot establish a role or dose.
+        if info and info['herb_id'] not in ingredients:
+            problems.append(f'{where}缺少“{name}”对应的组成材料引用')
+        elif not info and name in bundle['allowed'] and not any(name in m['text'] for m in cited):
+            problems.append(f'{where}所引材料没有提到“{name}”')
+    for match in DOSAGE.finditer(masked):
+        dose = normalize_dosage(match.group())
+        if not any(dose == normalize_dosage(m['dosage_raw'] or '') for m in ingredients.values()):
+            problems.append(f'{where}的剂量“{match.group()}”没有对应的组成材料引用')
+    if role_markers(masked) and not any(name in bundle['name_info'] for _, _, name in occurrences):
+        problems.append(f'{where}请写明对应角色的药名并引用组成材料')
+
+    # Chapters are recorded on the formula, while book and dynasty have separate source edges.
+    chapter = ''.join((bundle.get('source_chapter') or '').split())
+    compact = ''.join(text.split()).rstrip('。.')
+    chapter_only = re.fullmatch(r'(?:本方的?)?(?:出处)?篇章(?:为|是|[:：])?(.+)', compact)
+    if chapter_only or '出处篇章' in compact or re.search(r'卷[之第]?[一二三四五六七八九十百0-9]', compact):
+        if not chapter or chapter not in compact or (chapter_only and chapter_only[1] != chapter):
+            problems.append(f'{where}的篇章与方剂记录不符，请逐字引用或省略')
+        if not any(m['kind'] == 'attributes' for m in cited):
+            problems.append(f'{where}缺少记载篇章的方剂属性材料引用')
+
+    titles = BOOK_TITLE.findall(text)
+    if titles or SOURCE_CLAIM.search(text) or (heading == '出处' and not chapter_only):
+        if not sources:
+            problems.append(f'{where}缺少出处材料引用')
+        else:
+            for title in titles:
+                if not any(title in source for source in sources):
+                    problems.append(f'{where}所引出处未收录{title}')
+            # A bare source claim must still give an identifiable title or time from the cited record.
+            if not titles:
+                known = [title[1:-1] for source in sources for title in BOOK_TITLE.findall(source)]
+                dynasties = [source.split('》，', 1)[1] for source in sources if '》，' in source]
+                if not (any(title in text for title in known) or
+                        any(re.search(re.escape(d) + r'(?:代|朝|时期)?(?:[，。；、]|$)', text) for d in dynasties)):
+                    problems.append(f'{where}的出处与本句所引古籍或朝代不符')
     return problems
 
 
@@ -395,6 +452,13 @@ def cited_sections(parsed, bundle):
             sentences.append(dict(text=sentence['text'], refs=refs, citations=citations))
         sections.append(dict(heading=section['heading'], sentences=sentences))
     return sections
+
+
+def materials_only(entity_id, build_id=None):
+    bundle = gather(entity_id, build_id)
+    return dict(status='explanation_unavailable', entity_id=entity_id, sections=[], insufficient=[],
+                materials=bundle['materials'], failure=None, attempts=0, model=None,
+                prompt_version=EXPLAIN_PROMPT, usage=[], build_id=bundle['build_id'])
 
 
 def explain(entity_id, build_id=None):

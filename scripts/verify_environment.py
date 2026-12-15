@@ -36,12 +36,14 @@ def _normalized_edges(rows):
 def check_neo4j():
     from neo4j.exceptions import ConstraintError
     data = services.sample_source()
-    build = data["build_id"]
+    logical = build = data["build_id"]
     with services.graph() as session:
         ready = session.run(
-            "MATCH (p:Projection {build_id:$build,scope:'bootstrap',complete:true}) RETURN count(p) AS count",
-            build=build).single()["count"]
-        if not ready:
+            "MATCH (p:Projection {build_id:$build,scope:'bootstrap',complete:true}) RETURN p.generation AS generation",
+            build=build).single()
+        if ready:
+            build = ready.get("generation") or build
+        else:
             ensure_constraints(session, timeout=30)
             write_bootstrap(session, build, data["nodes"], data["edges"])
         edges = session.run(
@@ -82,7 +84,7 @@ def check_neo4j():
         plan = session.run("EXPLAIN MATCH (n:Entity {build_id:$build,id:$id}) RETURN n",
                            build=build, id=vocab.SAMPLE_FORMULA).consume().plan
         require("Index" in str(plan), "Neo4j plan does not use the identity index")
-    return dict(status="passed", server=services.graph_health(), scope="bootstrap", build_id=build,
+    return dict(status="passed", server=services.graph_health(), scope="bootstrap", build_id=logical,
                 nodes=len(nodes), edges=len(edges), one_hop=one_hop, two_hop=two_hop,
                 checks=["connectivity", "unique_constraint", "index_plan", "rollback", "parameterized_one_hop",
                         "parameterized_two_hop", "source_content_equality"], plan=str(plan))

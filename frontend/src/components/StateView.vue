@@ -230,4 +230,8 @@ const kind = computed(() => props.error ? errorKind(props.error, props.invalidIs
   margin: 0;
   flex: 1 1 220px;
 }
+@media (prefers-reduced-motion:no-preference) {
+  .state-loading { animation:reveal 150ms ease-out 105ms backwards; }
+  @keyframes reveal { from {opacity:0;} }
+}
 </style>

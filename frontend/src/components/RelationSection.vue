@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { get, useLoader } from '../api/client'
 import type { Direction, NeighborEdge, NeighborPage } from '../api/types'
 import { formatCategory, formatEdgeProperty, formatPosition, label, number, roleNames, sectionTitle, typeNames } from '../labels'
@@ -19,16 +20,22 @@ const props = withDefaults(
   }>(),
   { includeEnglish: false },
 )
-const offset = ref(0)
+const route = useRoute()
+const router = useRouter()
+const pageKey = `page_${props.direction}_${props.relation}`
+const offset = computed(() => {
+  const page = Number(route.query[pageKey])
+  const max = Math.min(10000 / LIMIT + 1, Math.ceil(props.count / LIMIT))
+  return Number.isInteger(page) && page >= 1 && page <= max ? (page - 1) * LIMIT : 0
+})
+function changePage(value: number) {
+  void router.replace({ query: { ...route.query, [pageKey]: value ? String(value / LIMIT + 1) : undefined } })
+}
 const { data, error, loading, load } = useLoader(signal => get<NeighborPage>(
   `/entities/${encodeURIComponent(props.entityId)}/relations`,
   { relation: props.relation, direction: props.direction, limit: LIMIT, offset: offset.value }, { signal }))
 onMounted(load)
-watch(offset, load)
-watch(() => props.entityId, () => {
-  if (offset.value !== 0) offset.value = 0
-  else void load()
-})
+watch([offset, () => props.entityId], () => void load())
 
 const title = computed(() => sectionTitle(props.relation, props.direction))
 const variant = computed(() => {
@@ -178,7 +185,7 @@ const entityLink = (id: string) => `/entity/${encodeURIComponent(id)}`
         <p v-if="anyFallback" class="footnote">位置为“—”的药物，排列顺序由系统补充，非来源记载。</p>
         <p v-if="anyCorrection" class="footnote">标有“已更正”的行，来源原始值和更正依据的原文都可在该行证据中查看。</p>
       </div>
-      <Pager v-if="data" :total="data.total" :limit="LIMIT" :offset="offset" :disabled="loading" @change="offset = $event" />
+      <Pager v-if="data" :total="data.total" :limit="LIMIT" :offset="offset" :disabled="loading" @change="changePage" />
     </StateView>
   </section>
 </template>

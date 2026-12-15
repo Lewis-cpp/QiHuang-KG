@@ -46,7 +46,7 @@ export type QueryTemplate =
 
 export interface Node { id: string; type: EntityType; label: string }
 
-export interface Match { field: 'name' | 'alias'; text: string }
+export interface Match { field: 'name' | 'alias' | 'pinyin' | 'translation'; text: string }
 
 export interface EntityHit extends Node {
   dataset_id: DatasetId
@@ -154,6 +154,7 @@ export interface Service {
   code?: string | null
   message?: string | null
   projection?: string | null
+  queryable?: boolean | null
   version?: string | null
   engine?: string | null
   build_id?: string | null
@@ -183,6 +184,7 @@ export interface RelationPage {
   nodes: Record<string, Node>
   edges: Record<string, RelationEdge>
   note: string | null
+  pattern_count: number | null
   total: number
   limit: number
   offset: number

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+datasets/raw/** -text
+*.png binary
+*.jpg binary
+*.cmd text eol=crlf

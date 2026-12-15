@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "datasets/raw/bencaodian"
 CURATED = ROOT / "datasets/curated"
 SCHEMA = ROOT / "scripts/schema.sql"
-TRANSFORM_VERSION = "1.1.0"
+TRANSFORM_VERSION = "1.2.0"
 ENTITY_FILES = {"herbs.json": "herb", "formulas.json": "formula",
                 "patterns.json": "pattern", "classical_texts.json": "text"}
 CORE_RELATIONS = {"herb_in_formula", "formula_treats_pattern", "formula_cited_in_text"}
@@ -37,6 +37,12 @@ def canonical(value):
 
 def digest(value):
     return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def pinyin_key(value):
+    """An anchored index key for the source romanization, independent of tone marks."""
+    letters = unicodedata.normalize("NFD", normalize(value or ""))
+    return "py:" + re.sub("[^a-z]", "", letters) + "\n"
 
 
 def normalize(value):
@@ -194,7 +200,8 @@ def import_rows(db, data, hashes):
             # Composition is exposed through merged edges, never through unreviewed attributes.
             attrs = {k: v for k, v in row.items() if k not in
                      {"key", "slug", label_field, "verification", "composition"}}
-            search = "\n".join(normalize(row[k]) for k in SEARCH_FIELDS if isinstance(row.get(k), str))
+            search = pinyin_key(row.get("name_pinyin") or row.get("title_pinyin"))
+            search += "\n".join(normalize(row[k]) for k in SEARCH_FIELDS if isinstance(row.get(k), str))
             db.execute("INSERT INTO entity VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (entity_id, "bencaodian", kind, key, label, row["slug"], row.get("category"),
                         normalize(label), search, canonical(attrs), sid, status_raw, status))

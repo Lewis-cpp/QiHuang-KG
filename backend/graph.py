@@ -19,10 +19,12 @@ def id_digest(node_ids, edge_ids):
 
 
 def require_projection(session, build):
-    marker = session.run("MATCH (p:Projection {build_id:$build,scope:'full'}) RETURN p.complete AS complete",
+    marker = session.run("MATCH (p:Projection {build_id:$build,scope:'full'}) RETURN p.complete AS complete, p.generation AS generation",
                          build=build).single()
     if not marker or marker['complete'] is not True:
         raise services.ServiceError('projection_not_ready', '当前批次的图谱投影尚未完成')
+
+    return marker.get("generation") or build
 
 
 # How many full-projection edges point at a node: formulas containing a herb, patent medicines using a piece,
@@ -81,9 +83,9 @@ def neighborhood(center, relations=None, build_id=None):
     settings = services.selected(build_id)
     build = settings['build_id']
     with services.graph(readonly=True) as session:
-        require_projection(session, build)
-        center_node = require_node(session, build, center)
-        groups = session.run(ONE_HOP, build=build, center=center, relations=list(relations or vocab.RELATIONS),
+        generation = require_projection(session, build)
+        center_node = require_node(session, generation, center)
+        groups = session.run(ONE_HOP, build=generation, center=center, relations=list(relations or vocab.RELATIONS),
                              limit=LIMITS['edges']).data()
     groups = sorted((g for g in groups if g['total']), key=lambda g: (g['total'], g['relation']))
     nodes, edges = {center: center_node}, []
@@ -111,8 +113,8 @@ PATH_TEMPLATES = {
         "CALL () { "
         "MATCH (:Entity {build_id:$build,id:$id})<-[:LINK {build_id:$build,scope:'full',relation:'CONTAINS'}]-"
         "(:Entity {build_id:$build})-[:LINK {build_id:$build,scope:'full',relation:'ASSOCIATED_WITH_PATTERN'}]->"
-        "(:Entity {build_id:$build}) "
-        "RETURN count(*) AS total "
+        "(pattern:Entity {build_id:$build}) "
+        "RETURN count(*) AS total, count(DISTINCT pattern) AS pattern_count "
         "} "
         "CALL () { "
         "MATCH (h:Entity {build_id:$build,id:$id})<-[a:LINK {build_id:$build,scope:'full',relation:'CONTAINS'}]-"
@@ -122,7 +124,7 @@ PATH_TEMPLATES = {
         f"RETURN collect({{a:a{{{EDGE_FIELDS}}}, b:b{{{EDGE_FIELDS}}}, "
         "f:f{.id,.type,.label}, p:p{.id,.type,.label}}) AS rows "
         "} "
-        "RETURN total, rows"),
+        "RETURN total, pattern_count, rows"),
 }
 
 
@@ -131,11 +133,11 @@ def paths(template, entity_id, limit, offset, build_id=None):
     expected, cypher = PATH_TEMPLATES[template]
     build = services.selected(build_id)['build_id']
     with services.graph(readonly=True) as session:
-        require_projection(session, build)
-        start = require_node(session, build, entity_id)
+        generation = require_projection(session, build)
+        start = require_node(session, generation, entity_id)
         if start['type'] != expected:
             raise services.ServiceError('unsupported_entity_type', '该实体类型不适用于所选关系模板')
-        record = session.run(cypher, build=build, id=entity_id, offset=offset, limit=limit).single()
+        record = session.run(cypher, build=generation, id=entity_id, offset=offset, limit=limit).single()
     total, rows = record['total'], record['rows']
     result, nodes, edges = [], {}, {}
     for row in rows:
@@ -147,4 +149,5 @@ def paths(template, entity_id, limit, offset, build_id=None):
         result.append(dict(node_ids=[entity_id, row['f']['id'], row['p']['id']],
                            edge_ids=[row['a']['id'], row['b']['id']]))
     return dict(template=template, entity_id=entity_id, paths=result, nodes=nodes, edges=edges,
+                pattern_count=record['pattern_count'],
                 note=queries.TWO_HOP_NOTE, total=total, limit=limit, offset=offset, build_id=build)

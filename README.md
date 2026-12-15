@@ -33,12 +33,17 @@ docker compose up -d --wait
 ```sh
 .venv/bin/python scripts/import_vastbase.py --engine postgresql --release var/prepared/BUILD_ID
 python3.12 scripts/setup_services.py
-.venv/bin/python scripts/setup_reader.py --engine postgresql
+.venv/bin/python scripts/setup_reader.py --engine postgresql --dry-run
+.venv/bin/python scripts/setup_reader.py --engine postgresql --dedicated
 .venv/bin/python scripts/project_graph.py
 ```
 
 导入成功时状态为 `imported`（重复导入为 `reused`）。
-第二次运行 `setup_services.py` 根据导入报告生成应用配置；`setup_reader.py` 创建应用只读账号。
+第二次运行 `setup_services.py` 根据导入报告生成应用配置。`setup_reader.py` 先用 `--dry-run` 预览授权计划。上面的 `--dedicated` 仅适用于项目独占的数据库，必要时会撤回 PUBLIC 建临时表或在 public 中建表的权限。共享库请交由管理员单独授权。已有同名角色默认拒绝接管。旧版专用账号需要确认归属，并用原有连接凭据加 `--adopt-existing` 迁移一次。脚本不重设已有密码或删除成员关系。
+
+检索支持按来源或类型浏览、正名和别名、药性中文译名、常用繁体字及资料中有记录的完整拼音。拼音可省略空格和声调。中文药性对照见 `backend/medicinalProperties.json`，繁简转换使用 Windows zh-CN 字符映射的静态快照，不处理依赖语境的多义字。未配置模型时可以直接填写配伍条件，或在方剂详情中查阅原始材料。模型调用日志不保留问题与生成内容。
+
+发布前请独立核对新批次与抽样证据，再更新 `tests/fixtures/release.json` 和示例配置。不要自动按运行中的接口返回值刷新预期批次。源码和评测集使用 LF，原始数据保留来源字节。
 图谱首次投影状态为 `projected`，重复执行为 `reused`。
 
 ## 构建与启动
@@ -85,7 +90,24 @@ npm --prefix frontend test
 
 ## 配置 AI 模型
 
-AI 功能需要支持聊天补全、`response_format=json_object` 和 `max_completion_tokens` 的兼容模型服务。普通检索与图谱不依赖模型。
+自然语言检索和循证释义需要模型。关键词、图谱、配伍条件、同名消歧和查看原始材料均在本地执行。健康检查读取最近验证结果，不会产生模型费用。
+
+### Windows 本机使用 DeepSeek
+
+在项目根目录运行以下命令，使用已安装项目依赖的 Python。配置工具在交互窗口中隐藏输入。更换密钥时，在第一条命令末尾添加 `--replace`。
+
+```powershell
+python scripts/configure_deepseek.py
+python scripts/verify_environment.py --check-model
+```
+
+工具使用当前 Windows 账户的 DPAPI 加密凭据，保存在 `%LOCALAPPDATA%\QiHuang-KG\credentials`。移动到另一台电脑或切换账户后需要重新配置。项目的 `config/model.json` 只记录模型、凭据存储方式及调用参数。默认使用 `deepseek-flash` 和官方域名，调用时发送 `max_tokens` 并关闭思考模式。重新配置后请完成真实验证再使用。输入的问题或用于释义的材料会发往模型服务，避免输入个人信息。退出页面可能无法撤回已发送的计费请求。
+
+本地部署仅监听回环地址。浏览器中使用同源页面调用 AI 接口。此模式没有多用户登录与个人计费额度，不适合直接发布到公网。
+
+### 其他兼容模型
+
+使用支持聊天补全、`response_format=json_object` 和 `max_completion_tokens` 的兼容模型服务。
 
 ```sh
 cp config/model.example.json config/model.json
@@ -136,7 +158,7 @@ Neo4j Bolt 为 `127.0.0.1:17687`，
 
 保留 `datasets/`、已准备的 `var/prepared/` 批次目录以及私有配置。
 关系库可用同一批次重新导入，随后恢复应用配置并重建只读账号授权。
-Neo4j 可通过 `project_graph.py` 从当前关系库重新构建；已有完整投影需要重写时使用 `--rebuild`，清理已不再使用的历史批次可使用 `--prune BUILD_ID`（不会删除当前批次）。
+Neo4j 可通过 `project_graph.py` 从当前关系库重新构建；已有完整投影需要重写时使用 `--rebuild`。新图谱按独立编号分批写入，核对节点内容、关系端点、属性及证据后，在同一事务中发布完整图与样例图指针。历史图谱只在确认不再用于回退时清理，`--prune` 会拒绝当前批次和仍被引用的物理图谱。
 
 `docker compose down` 保留数据库卷；`docker compose down -v` 会删除数据库数据。恢复后检查两库批次一致及健康状态。
 
@@ -178,3 +200,7 @@ Vastbase 所需驱动（`requirements-vastbase.txt`）已固定哈希在 `requir
   数据标识为 DOI `10.5281/zenodo.13763953`。
 
 保留两源数据各自的署名与许可约束。系统用于资料检索与学习，数据及 AI 解释不构成诊疗建议。
+
+### 浏览器回归
+
+在本机已启动课设服务、安装 Edge 且 Node.js 能加载 Playwright 的环境运行 `node tests/browser_regression.cjs 8000`。该脚本检查来源浏览、拼音与繁简、未配置模型时的交互、本地配伍查询、详情返回位置、慢速筛选下的路径叠加、证据折叠和手机宽度。模型错误由测试模拟。截图保存在忽略目录 `var/browser-tests/`。

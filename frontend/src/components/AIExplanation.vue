@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { post, useHealth, useLoader } from '../api/client'
+import EvidenceLinks from './EvidenceLinks.vue'
+import { get, post, useHealth, useLoader } from '../api/client'
 import type { AIExplanation, ExplainMaterial, ExplainSentence } from '../api/types'
 
 const materialKindNames: Record<string, string> = {
@@ -13,15 +14,30 @@ const materialKindNames: Record<string, string> = {
 // Requested only by an explicit click: every generation is a billed model call.
 const props = defineProps<{ entityId: string }>()
 const panelEl = ref<HTMLElement | null>(null)
-const { data, error, loading, load } = useLoader(signal =>
+const materialsOnly = ref(false)
+const { data, error, loading, load } = useLoader(signal => materialsOnly.value
+  ? get<AIExplanation>(`/entities/${encodeURIComponent(props.entityId)}/explanation-materials`, {}, { signal })
+  :
   post<AIExplanation>('/ai/explain', { entity_id: props.entityId }, { signal }))
 const health = useHealth()
 onMounted(() => void health.load())
 
 const requested = ref(false)
-function generate() {
+function showMaterials() {
+  if (loading.value) return
+  if (data.value?.status === 'ok') {
+    // Successful explanations already carry the verified materials.
+    opened.value = null
+    materialsOnly.value = !materialsOnly.value
+  } else if (!data.value) {
+    generate(true)
+  }
+}
+function generate(offline = false) {
+  if (loading.value || (!offline && !health.modelReady.value)) return
+  materialsOnly.value = offline
   opened.value = null
-  requested.value = true
+  requested.value = !offline
   void load()
 }
 
@@ -90,25 +106,30 @@ onBeforeUnmount(() => {
       <div class="explain-title-group">
         <h2 id="ai-explain-heading">AI 循证释义</h2>
         <p class="explain-subtitle">
-          依据本页结构化属性、组成剂量与古籍出处按需生成，逐句校验引用来源。
+          生成时会将本页资料发给模型，最多尝试两次，按量计费。直接查阅材料免费。
         </p>
       </div>
 
       <button
         type="button"
         class="ghost-button generate-btn"
-        :disabled="loading"
-        @click="generate"
+        :disabled="loading || !health.modelReady.value"
+        @click="generate()"
       >
-        {{ loading ? '生成中…' : requested ? '重新生成' : '生成释义' }}
+        {{ loading && !materialsOnly ? '生成中…' : requested ? '重新生成' : '生成释义' }}
       </button>
     </div>
 
     <p v-if="!health.modelReady.value" class="notice-text model-warn" role="status">
-      模型未就绪：{{ health.modelService.value?.message || '尚未完成调用验证' }}，仍可尝试生成。
+      模型尚未就绪，仍可查阅原始材料及对应证据。
     </p>
 
-    <div v-if="loading" class="skeleton-stage" role="status" aria-live="polite" aria-busy="true">
+    <button class="text-button" type="button" :disabled="loading || data?.status === 'explanation_unavailable'" @click="showMaterials">
+      {{ data?.status === 'ok' && materialsOnly ? '返回已生成释义' : data?.status === 'explanation_unavailable' ? '已显示原始材料' : '查看原始材料' }}
+    </button>
+    <span v-if="health.modelReady.value" class="provider">{{ health.modelService.value?.model }} · {{ requested ? '逐句校验引用' : '按需生成' }}</span>
+    <p v-if="loading && materialsOnly" class="muted" role="status">正在读取原始材料…</p>
+    <div v-if="loading && !materialsOnly" class="skeleton-stage" role="status" aria-live="polite" aria-busy="true">
       <p class="skeleton-note">
         <span class="loading-dot" aria-hidden="true"></span>
         <span>正在核对剂量与证据引用（约需 15–20 秒）…</span>
@@ -125,14 +146,23 @@ onBeforeUnmount(() => {
 
     <div v-if="error && error.status !== 409 && !loading" class="error" role="alert">
       <p>{{ error.message }}</p>
-      <button type="button" class="ghost-button" @click="generate">重试</button>
+      <button type="button" class="ghost-button" @click="generate(materialsOnly)">重试</button>
     </div>
 
     <template v-if="data && !loading">
-      <p v-if="data.status === 'explanation_unavailable'" class="error" role="alert">
+      <div v-if="materialsOnly || data.status === 'explanation_unavailable'">
+        <p v-if="data.attempts && data.status === 'explanation_unavailable'" class="error" role="alert">
         未能生成通过校验的解释{{ data.failure?.length ? '：' : '。' }}
         <template v-if="data.failure?.length">{{ data.failure.join('；') }}</template>
       </p>
+      <ol class="originals">
+        <li v-for="material in data.materials" :key="material.ref">
+          <strong>{{ material.ref }} · {{ materialKindNames[material.kind] }}</strong>
+          <p>{{ material.text }}</p>
+          <EvidenceLinks :ids="material.evidence_ids" />
+        </li>
+      </ol>
+      </div>
 
       <template v-else>
         <div class="explain-content">
@@ -216,7 +246,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div class="explain-footer">
+      <div v-if="data.attempts" class="explain-footer">
         <p class="explain-disclaimer">内容依据本页所列资料生成，仅供学习参考，不构成用药建议。</p>
         <span v-if="data.materials?.length" class="material-stat">
           依据 {{ data.materials.length }} 项本页材料
@@ -227,6 +257,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion:no-preference) {
+  .originals,.explain-content,.ref-popover { animation:surface-in 200ms var(--qh-ease-out); }
+  @keyframes surface-in { from { opacity:.2; transform:translateY(5px); } }
+}
+.provider { color:var(--qh-ink-muted); margin-left:14px; font-size:12px; }
+.explain-panel { background:linear-gradient(115deg,#edf4eb,#fffefa 75%); }
+.explain-header .generate-btn { background:var(--qh-primary); color:var(--qh-surface); border:0; }
+.explain-header .generate-btn:hover { background:var(--qh-primary-hover); }
+
+.originals { padding: 0; list-style: none; }
+.originals li { padding: 14px 0; border-top: 1px solid var(--qh-border); overflow-wrap: anywhere; }
+.originals strong { color: var(--qh-primary); }
+.originals p { margin: 6px 0; }
 .explain-header {
   display: flex;
   align-items: flex-start;

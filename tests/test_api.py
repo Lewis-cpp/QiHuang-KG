@@ -1,6 +1,7 @@
 """M1a, M1b and M3 fixed acceptance samples; run with .venv/bin/python tests/test_api.py (needs the Neo4j projection)."""
 
 import argparse
+import hashlib
 import io
 import json
 import logging
@@ -17,7 +18,8 @@ sys.path.insert(0, str(ROOT))
 from backend import graph, queries, services
 from backend.app import app
 
-BUILD = 'cbadd11ea5c86dc3d7654c4652b06e23a77245af728fee2f1c46c9382ced867e'
+RELEASE = json.loads((ROOT / "tests/fixtures/release.json").read_text(encoding="utf-8"))
+BUILD = RELEASE["build_id"]
 FORMULA = 'bencaodian:formula:si_jun_zi_tang'
 CONFLICT = 'bencaodian:formula:zhu_ling_tang'
 GINSENG = 'bencaodian:herb:ren_shen'
@@ -174,8 +176,9 @@ def evidence_checks():
     assert repair['source_record']['record_locator'] == 'record:1717;lines:1718-1718'
     assert repair['source_record']['content']['repair'] == 'remove_exact_extra_empty_column_4'
     assert repair['source_record']['content_truncated'] is False
-    samples = json.loads((ROOT / 'tests/fixtures/m1a-evidence.json').read_text())
-    assert samples.pop('build_id') == BUILD
+    raw = (ROOT / 'tests/fixtures/m1a-evidence.json').read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == RELEASE['evidence_sha256']
+    samples = json.loads(raw)
     for group, ids in samples.items():
         for evidence_id in ids:
             result = ok('/evidence/' + evidence_id)
@@ -433,7 +436,7 @@ def template_checks():
     rows = []
     for offset in (0, 20, 40):
         page = ok('/relation-queries', template='herb_patterns_via_formula', entity_id=LICORICE, offset=offset)
-        assert page['total'] == 52
+        assert page['total'] == 52 and page['pattern_count'] == 29
         consistent(page, 2)
         rows += [(page['nodes'][p['node_ids'][2]]['label'], page['nodes'][p['node_ids'][1]]['label']) for p in page['paths']]
     assert len(rows) == len(set(rows)) == 52 and rows == sorted(rows)
@@ -733,7 +736,7 @@ def graph_path_checks():
         while True:
             params = dict(template='herb_patterns_via_formula', entity_id=herb, limit=50, offset=offset)
             relational, neo4j = ok('/relation-queries', **params), ok('/graph/paths', **params)
-            for key in ('template', 'entity_id', 'paths', 'nodes', 'note', 'total', 'limit', 'offset'):
+            for key in ('template', 'entity_id', 'paths', 'nodes', 'note', 'total', 'pattern_count', 'limit', 'offset'):
                 assert relational[key] == neo4j[key], (herb, key)
             assert relational['edges'].keys() == neo4j['edges'].keys()
             for edge_id, edge in neo4j['edges'].items():
@@ -749,7 +752,8 @@ def graph_path_checks():
             if offset >= neo4j['total']:
                 break
     assert (len(herbs), compared) == (94, 568), (len(herbs), compared)
-    assert ok('/graph/paths', template='herb_patterns_via_formula', entity_id=GINSENG, limit=50)['total'] == 23
+    page = ok('/graph/paths', template='herb_patterns_via_formula', entity_id=GINSENG, limit=50)
+    assert (page['total'], page['pattern_count']) == (23, 16)
     error('/graph/paths', 422, 'unsupported_entity_type', template='herb_patterns_via_formula', entity_id=FORMULA)
     error('/graph/paths', 404, 'entity_not_found', template='herb_patterns_via_formula', entity_id='bencaodian:herb:not_here')
     error('/graph/paths', 422, 'invalid_query', template='formula_herbs', entity_id=FORMULA)
@@ -860,6 +864,34 @@ class ApiBehavioralAndContractTests(unittest.TestCase):
 
     def test_deterministic_ordering(self):
         ordering_checks()
+
+    def test_multilingual_catalog(self):
+        for query in ('四君子湯', 'si jun zi tang', 'Sì Jūn Zǐ Tāng', 'sijunzitang'):
+            self.assertEqual(ok('/entities', q=query)['items'][0]['id'], FORMULA)
+        page = ok('/entities', dataset='tcm-mkg', offset=19760)
+        self.assertEqual((page['total'], len(page['items'])), (19775, 15))
+        error('/entities', 422, 'invalid_query', offset=50001)
+        self.assertEqual(len(queries.PROPERTY_LABELS), 23)
+        for en, zh in queries.PROPERTY_LABELS.items():
+            items = ok('/entities', type='medicinal_property', q=zh)['items']
+            self.assertEqual(items[0]['label'], en)
+            self.assertEqual(items[0]['id'], ok('/entities', type='medicinal_property', q=en)['items'][0]['id'])
+
+    def test_projection_readiness(self):
+        from backend import model_client
+        for scope, build, ready in (('sample', BUILD, False), (None, None, False), ('full', '0'*64, False),
+                                    ('full', BUILD, True)):
+            state = dict(status='ready', projection=scope, build_id=build)
+            with patch.object(services, 'graph_health', return_value=state), patch.object(
+                    model_client, 'status', return_value={'status': 'verified'}):
+                body = client.get(API + '/health').json()
+                self.assertEqual(body['status'], 'ready' if ready else 'degraded')
+                self.assertIs(body['services']['neo4j']['queryable'], ready)
+
+    def test_offline_materials(self):
+        data = ok('/entities/' + FORMULA + '/explanation-materials')
+        self.assertEqual(data['attempts'], 0)
+        self.assertTrue(any(item['evidence_ids'] for item in data['materials']))
 
     def test_ranked_search(self):
         search_checks()

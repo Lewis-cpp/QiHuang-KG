@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import import_vastbase
 import setup_postgres
+from private_files import is_private
 import setup_services
 
 
 def main():
-    with tempfile.TemporaryDirectory() as temp:
+    with patch.dict(os.environ, {"QIHUANG_CONFIG_DIR": ""}), tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
         with patch.object(setup_postgres, "ROOT", base), redirect_stdout(StringIO()):
             setup_postgres.main()
@@ -27,12 +28,12 @@ def main():
             before = (config.read_bytes(), secret.read_bytes())
             setup_postgres.main()
             assert (config.read_bytes(), secret.read_bytes()) == before
-            assert config.stat().st_mode & 0o777 == secret.stat().st_mode & 0o777 == 0o600
+            assert is_private(config) and is_private(secret)
             settings = json.loads(config.read_text())
             assert settings["password"] == secret.read_text().strip()
             reader = base / "config/postgresql_reader.json"
             reader_before = reader.read_bytes()
-            assert reader.stat().st_mode & 0o777 == 0o600
+            assert is_private(reader)
             reader_settings = json.loads(reader_before)
             assert reader_settings["user"] == "qihuang_reader" and reader_settings["password"] != settings["password"]
             assert {k: reader_settings[k] for k in ("host", "port", "dbname")} == \
@@ -78,7 +79,7 @@ def main():
                 assert "not identified as Vastbase" in str(error)
             else:
                 raise AssertionError("PostgreSQL passed the Vastbase identity gate")
-    with tempfile.TemporaryDirectory() as temp:
+    with patch.dict(os.environ, {"QIHUANG_CONFIG_DIR": ""}), tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
         with patch.object(setup_postgres, "ROOT", base), patch.object(setup_services, "ROOT", base), redirect_stdout(StringIO()):
             setup_services.main()  # First boot must prepare Compose before the SQL import exists.
@@ -89,13 +90,13 @@ def main():
             assert not app.exists()
             setup_services.main()
             assert (config.read_bytes(), auth.read_bytes()) == before
-            assert config.stat().st_mode & 0o777 == auth.stat().st_mode & 0o777 == 0o600
+            assert is_private(config) and is_private(auth)
             report = {"status": "passed", "import_result": {
                 "status": "imported", "schema": "qihuang_" + "a" * 24, "build_id": "a" * 64}}
             (base / "var/postgresql-report.json").write_text(json.dumps(report))
             setup_services.main()
             assert json.loads(app.read_text())["build_id"] == "a" * 64
-            assert app.stat().st_mode & 0o777 == 0o600
+            assert is_private(app)
             auth.write_text("NEO4J_AUTH=neo4j/different-password\n")
             try:
                 setup_services.main()

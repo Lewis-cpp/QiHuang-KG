@@ -1,3 +1,4 @@
+import properties from '../../backend/medicinalProperties.json'
 import type { EntityType } from './api/types'
 
 // spec §5.6: per-type field order and Chinese labels. Keys come from attributes_json in the current batch.
@@ -137,31 +138,7 @@ const meridianLabels: Record<string, string> = {
   bladder: '膀胱经', triple_burner: '三焦经', san_jiao: '三焦经', sanjiao: '三焦经',
 }
 
-const medicinalPropertyLabels: Record<string, string> = {
-  'Astringent medicinal': '涩',
-  'Bitter medicinal': '苦',
-  'Pungent medicinal': '辛',
-  'Salty medicinal': '咸',
-  'Sour medicinal': '酸',
-  'Sweet medicinal': '甘',
-  'Cold therapeutic': '寒',
-  'Cool therapeutic': '凉',
-  'Hot therapeutic': '热',
-  'Neutral therapeutic': '平',
-  'Warm therapeutic': '温',
-  'Bladder meridian': '膀胱经',
-  'Gallbladder meridian': '胆经',
-  'Heart meridian': '心经',
-  'Kidney meridian': '肾经',
-  'Large intestine meridian': '大肠经',
-  'Liver meridian': '肝经',
-  'Lung meridian': '肺经',
-  'Pericardium meridian': '心包经',
-  'Small intestine meridian': '小肠经',
-  'Spleen meridian': '脾经',
-  'Stomach meridian': '胃经',
-  'Triple burner meridian': '三焦经',
-}
+export const medicinalPropertyLabels: Record<string, string> = properties
 
 export const precautionStatuses: Record<string, string> = {
   contraindicated: '禁用',

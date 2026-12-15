@@ -20,7 +20,8 @@ FIELDS = {
     'herb_nature': ('herb',), 'route': ('patent_medicine',),
 }
 LABELS = {
-    'name_contains': '名称包含 {}', 'category': '分类 = {}', 'includes_herb': '包含 {}', 'excludes_herb': '不含 {}',
+    'name_contains': '名称包含 {}', 'category': '分类 = {}', 'includes_herb': '包含 {}',
+    'excludes_herb': '来源未记录含有 {}',
     'associated_pattern': '关联证候 = {}', 'source_dynasty': '出处朝代 = {}', 'herb_nature': '药性 = {}',
     'route': '给药途径 = {}',
 }
@@ -30,6 +31,8 @@ HERB_LINKS = {'formula': ('CONTAINS', 'herb'), 'patent_medicine': ('HAS_HERBAL_P
 ENUMS = {'herb_nature': (vocab.NATURE_V1, 'nature'), 'route': (vocab.ROUTE_V1, 'Routes_of_administration')}
 RESULT_LIMIT = 50
 COVERAGE_NOTE = '出处朝代覆盖本草典 112 首方剂；证候关联仅覆盖其中 56 首。'
+EXCLUSION_NOTE = ('无任何组成记录的条目归为成分未知，已从结果中排除。'
+                  '其余条目仅表示来源未记录所选药味，不能据此认定实际不含。')
 NOT_CONVERTED = '问题中有部分内容未能转换为条件'
 
 
@@ -157,6 +160,11 @@ def fragment(target_type, item):
 
 def run(c, target_type, conditions):
     clauses, params = ['e.type=%s'], [target_type]
+    fields = {item['field'] for item in conditions}
+    # A missing ingredient list is unknown. A positive match already proves the list exists.
+    if 'excludes_herb' in fields and 'includes_herb' not in fields:
+        clauses.append('EXISTS (SELECT 1 FROM edge x WHERE x.source_id=e.id AND x.relation=%s)')
+        params.append(HERB_LINKS[target_type][0])
     for item in conditions:
         clause, values = fragment(target_type, item)
         clauses.append(clause)
@@ -214,8 +222,12 @@ def answer(target_type, conditions, unsupported=(), build_id=None):
                 unsupported.append('同一味药既要求包含又要求不含')
             return result
         result['results'] = run(c, target_type, resolved)
+    notes = []
     if any(item['field'] in ('source_dynasty', 'associated_pattern') for item in resolved):
-        result['coverage_note'] = COVERAGE_NOTE
+        notes.append(COVERAGE_NOTE)
+    if chosen['excludes_herb']:
+        notes.append(EXCLUSION_NOTE)
+    result['coverage_note'] = ''.join(notes) or None
     result['status'] = 'ok'
     return result
 

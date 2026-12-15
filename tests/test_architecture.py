@@ -53,7 +53,7 @@ BACKEND_ALLOWED_THIRD_PARTY: dict[str, set[str]] = {
     "vocab": set(),
     "schemas": {"pydantic"},
     "services": {"psycopg2", "neo4j"},
-    "model_client": {"httpx"},
+    "model_client": {"httpx", "private_files"},
     "queries": set(),
     "graph": set(),
     "ai": {"pydantic"},
@@ -65,13 +65,14 @@ BACKEND_ALLOWED_THIRD_PARTY: dict[str, set[str]] = {
 STDLIB_ONLY_SCRIPTS: dict[str, set[str]] = {
     "import_core.py": set(),
     "prepare_data.py": {"import_core"},
-    "setup_postgres.py": set(),
+    "setup_postgres.py": {"private_files"},
     "setup_services.py": {"setup_postgres"},
 }
 
 # Frozen two-stage content-addressed release digests on `main` (22 hashed input files total).
-EXPECTED_CORE_BUILD_ID = "948f0d860635c73f14ec3104098958d2223a74fbcf83b5cc18f837d61b2c48c7"
-EXPECTED_MAIN_BUILD_ID = "4a2c7974dd94bd4cd5a695461d41ab8842f02ab00cb4e23efba02f5bf4dd9b87"
+RELEASE = json.loads((ROOT / "tests/fixtures/release.json").read_text(encoding="utf-8"))
+EXPECTED_CORE_BUILD_ID = RELEASE["core_build_id"]
+EXPECTED_MAIN_BUILD_ID = RELEASE["build_id"]
 EXPECTED_FROZEN_EVAL_SHA256 = "84f848dac94c6bed765a578f22b7e7ee62fbf27a4e38e7ad1d6f8b807384f33f"
 
 # Dynamic `f"{name}_not_configured"` config names loaded via `services.config(name)`.
@@ -473,7 +474,7 @@ class ArchitectureGateTests(unittest.TestCase):
         status_map = services.ERROR_STATUS
 
         self.assertNotIn("model_busy", status_map, "ERROR_STATUS must contain only non-503 mappings")
-        self.assertTrue(set(status_map.values()) <= {404, 405, 409, 422, 500, 502})
+        self.assertTrue(set(status_map.values()) <= {403, 404, 405, 409, 422, 500, 502})
         self.assertEqual(set(status_map) & unavailable_set, set(), "ERROR_STATUS and UNAVAILABLE_ERRORS must be disjoint")
 
         known_codes = set(status_map) | unavailable_set | DYNAMIC_CONFIG_ERRORS

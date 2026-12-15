@@ -46,6 +46,13 @@ def failed(result):
 
 
 def unit_checks():
+    # Content verification must catch changed endpoints, claims and evidence even if IDs are identical.
+    nodes, edges = synthetic()
+    digest = project_graph.content_digest
+    assert digest(edges) == digest(reversed(edges))
+    for field in edges[0]:
+        assert digest(edges) != digest([dict(edges[0], **{field: "different"}), *edges[1:]])
+    assert digest(nodes) != digest([dict(nodes[0], label="different"), *nodes[1:]])
     assert set(graph.TYPE_LABELS) == set(services.TYPES)
     assert graph.id_digest(["b", "a"], ["e"]) == graph.id_digest(["a", "b"], ["e"]) != graph.id_digest(["a"], ["e"])
     nodes, edges = synthetic()
@@ -75,15 +82,18 @@ def live_write_checks():
             assert formulas == 3
             edge = session.run("MATCH ()-[r:LINK {build_id:$b,id:'edge:0'}]->() RETURN r", b=FAKE).single()["r"]
             assert (edge["role"], edge["position"], edge["dosage_raw"], edge["evidence_ids"]) == ("jun", 1, "9g", ["evidence:0"])
+            session.run("MATCH ()-[r:LINK {build_id:$b,id:'edge:0'}]->() SET r.role='wrong'", b=FAKE).consume()
+            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["edge_content"]
+            project_graph.write(session, FAKE, nodes, edges)
             # Verification must catch a missing edge, an extra node and a swapped ID.
             session.run("MATCH ()-[r:LINK {build_id:$b,id:'edge:p0'}]->() DELETE r", b=FAKE).consume()
-            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["edge_count", "id_digest"]
+            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["edge_content", "edge_count", "id_digest"]
             project_graph.write(session, FAKE, nodes, edges)
             session.run("CREATE (:Entity {build_id:$b,id:'x:herb:extra',type:'herb',label:'e'})", b=FAKE).consume()
-            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["id_digest", "node_count"]
+            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["id_digest", "node_content", "node_count"]
             session.run("MATCH (n:Entity {build_id:$b,id:'x:herb:extra'}) DETACH DELETE n", b=FAKE).consume()
             session.run("MATCH (n:Entity {build_id:$b,id:'x:herb:0'}) SET n.id='x:herb:swapped'", b=FAKE).consume()
-            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["id_digest"]
+            assert failed(project_graph.verify(session, FAKE, nodes, edges)) == ["edge_content", "id_digest", "node_content"]
         finally:
             removed = project_graph.prune(FAKE)
         assert removed["nodes_removed"] >= 9

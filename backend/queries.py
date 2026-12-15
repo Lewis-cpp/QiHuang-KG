@@ -1,6 +1,8 @@
 """Read-only detail, evidence and relation queries for the selected release."""
 
 import json
+import re
+import unicodedata
 
 from backend import services, vocab
 
@@ -168,7 +170,7 @@ def position_key(row):
 
 
 def fetch_paths(c, entity_id, hops, limit, offset):
-    """Return (total, rows) where each row lists edges and neighbor nodes along the path."""
+    """Return (total, rows, distinct pattern count) where each row lists edges and neighbor nodes along the path."""
     clause, params = path_sql(hops)
     params = params + [entity_id, hops[0][0]]
     last = len(hops) - 1
@@ -182,12 +184,13 @@ def fetch_paths(c, entity_id, hops, limit, offset):
         c.execute('SELECT ' + columns + ' FROM ' + clause, params)
         rows = parsed(c.fetchall(), last)
         rows.sort(key=position_key)
-        return len(rows), rows[offset:offset + limit]
-    c.execute('SELECT count(*) AS total FROM ' + clause, params)
-    total = c.fetchone()['total']
+        return len(rows), rows[offset:offset + limit], None
+    count = ', count(DISTINCT n1.id) AS pattern_count' if last else ''
+    c.execute('SELECT count(*) AS total' + count + ' FROM ' + clause, params)
+    totals = c.fetchone()
     c.execute('SELECT ' + columns + ' FROM ' + clause + ' ORDER BY ' + path_order(hops) + ' LIMIT %s OFFSET %s',
               params + [limit, offset])
-    return total, parsed(c.fetchall(), last)
+    return totals['total'], parsed(c.fetchall(), last), totals.get('pattern_count')
 
 
 def parsed(rows, last):
@@ -221,7 +224,7 @@ def relation_query(template, entity_id, limit, offset, build_id=None):
         entity = require_entity(c, entity_id)
         if entity['type'] != expected:
             raise services.ServiceError('unsupported_entity_type', '该实体类型不适用于所选关系模板')
-        total, rows = fetch_paths(c, entity_id, hops, limit, offset)
+        total, rows, pattern_count = fetch_paths(c, entity_id, hops, limit, offset)
         paths, nodes, edges = [], {}, {}
         for row in rows:
             nodes[entity_id] = node(entity)
@@ -238,6 +241,7 @@ def relation_query(template, entity_id, limit, offset, build_id=None):
                   total=total, limit=limit, offset=offset, build_id=build)
     if len(hops) > 1:
         result['note'] = TWO_HOP_NOTE
+        result['pattern_count'] = pattern_count
     return result
 
 
@@ -247,7 +251,7 @@ def entity_relations(entity_id, relation, direction, limit, offset, build_id=Non
     with services.relational(build_id) as c:
         build = current_build(c)
         require_entity(c, entity_id)
-        total, rows = fetch_paths(c, entity_id, hops, limit, offset)
+        total, rows, _ = fetch_paths(c, entity_id, hops, limit, offset)
         evidence_ids = edge_evidence(c, [row['e0_id'] for row in rows])
         items = []
         for row in rows:
@@ -307,6 +311,20 @@ def formula_notes(entity_id, build_id=None):
 
 
 normalize_query = vocab.normalize_text
+# Static snapshot of Windows zh-CN simplified character mappings (LCMapStringEx).
+# Match both forms so a record originally written in traditional characters stays discoverable.
+DATA_DIR = vocab.ROOT / 'backend'
+SIMPLIFIED = str.maketrans(dict((DATA_DIR / 'traditional.txt').read_text(encoding='utf-8').split()))
+PROPERTY_LABELS = json.loads((DATA_DIR / 'medicinalProperties.json').read_text(encoding='utf-8'))
+
+
+def romanization(query):
+    folded = ''.join(c for c in unicodedata.normalize('NFD', query) if not unicodedata.combining(c))
+    if re.fullmatch(r"[a-z][a-z '\-]*", folded):
+        letters = re.sub('[^a-z]', '', folded)
+        if len(letters) >= 2:
+            return 'py:' + letters + '\n%'
+    return None
 
 
 def like_escape(text):
@@ -316,12 +334,17 @@ def like_escape(text):
 # Each entity appears once with its best hit: rank, then name before alias, then the alias text.
 SEARCH_HITS = """WITH hits AS (
     SELECT id AS entity_id, 'name' AS field, label AS text, name_norm AS text_norm,
-           CASE WHEN name_norm=%(q)s THEN 1 WHEN name_norm LIKE %(prefix)s THEN 3 ELSE 5 END AS match_rank
-    FROM entity WHERE name_norm LIKE %(sub)s
+           CASE WHEN name_norm IN (%(q)s, %(original)s) THEN 1 WHEN name_norm LIKE %(prefix)s THEN 3 ELSE 5 END AS match_rank
+    FROM entity WHERE name_norm LIKE %(sub)s OR name_norm LIKE %(alt)s
     UNION ALL
     SELECT entity_id, 'alias', name, name_norm,
-           CASE WHEN name_norm=%(q)s THEN 2 WHEN name_norm LIKE %(prefix)s THEN 4 ELSE 5 END
-    FROM alias WHERE name_norm LIKE %(sub)s
+           CASE WHEN name_norm IN (%(q)s, %(original)s) THEN 2 WHEN name_norm LIKE %(prefix)s THEN 4 ELSE 5 END
+    FROM alias WHERE name_norm LIKE %(sub)s OR name_norm LIKE %(alt)s
+    UNION ALL
+    SELECT id, 'translation', %(q)s, name_norm, 2 FROM entity
+    WHERE type='medicinal_property' AND label=ANY(%(property_names)s)
+    UNION ALL
+    SELECT id, 'pinyin', %(q)s, name_norm, 2 FROM entity WHERE search_text_norm LIKE %(pinyin)s
 ), best AS (
     SELECT h.*, row_number() OVER (PARTITION BY entity_id ORDER BY match_rank,
            CASE field WHEN 'name' THEN 0 ELSE 1 END, text_norm COLLATE "C", text COLLATE "C") AS pick
@@ -337,8 +360,12 @@ ENTITY_COLUMNS = 'e.id,e.label,e.type,e.dataset_id,e.category,e.review_status'
 
 def search_page(c, query, kind=None, dataset=None, limit=20, offset=0):
     query = normalize_query(query)
+    original = query
+    query = query.translate(SIMPLIFIED)
     escaped = like_escape(query)
     params = dict(q=query, prefix=escaped + '%', sub='%' + escaped + '%', type=kind, dataset=dataset,
+                  pinyin=romanization(query), property_names=[k for k, v in PROPERTY_LABELS.items() if v == query],
+                  original=original, alt='%' + like_escape(original) + '%' if original != query else None,
                   limit=limit, offset=offset)
     if query:
         c.execute(SEARCH_HITS + 'SELECT count(*) AS total' + SEARCH_FROM, params)

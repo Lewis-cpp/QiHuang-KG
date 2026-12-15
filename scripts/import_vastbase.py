@@ -48,7 +48,7 @@ def connection(config, engine="vastbase"):
     if os.environ.get(dsn_key):
         return psycopg2.connect(os.environ[dsn_key], connect_timeout=10)
     require(config.is_file(), f"No connection: supply --config or {dsn_key}")
-    settings = json.loads(config.read_text())
+    settings = json.loads(config.read_text(encoding="utf-8"))
     require(isinstance(settings, dict) and {"host", "port", "dbname", "user"} <= settings.keys(),
             "Connection config requires host, port, dbname, user")
     require(settings.get("password") != "REPLACE_IN_PRIVATE_CONFIG", "Replace the example password in the private config")
@@ -96,7 +96,7 @@ def set_lock_timeout(cursor):
 
 
 def varchar_limits(ddl_text=None):
-    text = ddl_text if ddl_text is not None else DDL.read_text()
+    text = ddl_text if ddl_text is not None else DDL.read_text(encoding="utf-8")
     limits = {}
     for match in re.finditer(r"CREATE\s+TABLE\s+([a-z_][a-z0-9_]*)\s*\((.*?)\);", text, re.DOTALL | re.IGNORECASE):
         table, body = match.group(1), match.group(2)
@@ -131,8 +131,8 @@ def probe(db):
             c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(name)))
             c.execute("SET LOCAL statement_timeout = '3000ms'")
             lock_parameter = set_lock_timeout(c)
-            c.execute(DDL.read_text())
-            c.execute(VIEWS.read_text())
+            c.execute(DDL.read_text(encoding="utf-8"))
+            c.execute(VIEWS.read_text(encoding="utf-8"))
             c.execute("CREATE TABLE probe_parent (id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
             c.execute("CREATE TABLE probe_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES probe_parent(id))")
             payload = canonical({"中文": "黄芪", "quote": "'\\\n\t", "empty": "", "null": None})
@@ -228,9 +228,9 @@ def verify_views(c, manifest):
 
 def import_release(db, release):
     from psycopg2 import sql
-    manifest = json.loads((release / "manifest.json").read_text())
+    manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
     require(manifest["schema_sha256"] == hashlib.sha256(DDL.read_bytes()).hexdigest(), "DDL differs from release")
-    require(manifest["report_sha256"] == digest(json.loads((release / "report.json").read_text())), "Report hash mismatch")
+    require(manifest["report_sha256"] == digest(json.loads((release / "report.json").read_text(encoding="utf-8"))), "Report hash mismatch")
     schema = "qihuang_" + manifest["build_id"][:24]
     with closing(sqlite3.connect((release / "kg.sqlite").as_uri() + "?mode=ro", uri=True)) as stage:
         validate(stage, manifest)
@@ -243,7 +243,7 @@ def import_release(db, release):
                     c.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
                 c.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(schema)))
                 if not reused:
-                    c.execute(DDL.read_text())
+                    c.execute(DDL.read_text(encoding="utf-8"))
                     for table in (*TABLES, "build"):
                         copy_rows(c, table, stage.execute(f"SELECT * FROM {table}"))
                 # Block concurrent writes until the verified transaction is committed.
@@ -253,7 +253,7 @@ def import_release(db, release):
                 # its readers until commit and a reused release may be live: do it last so the lock covers only the
                 # view check, and give up before readers queued behind it reach their 3 s statement timeout.
                 set_lock_timeout(c)
-                c.execute(VIEWS.read_text())
+                c.execute(VIEWS.read_text(encoding="utf-8"))
                 result["views"] = verify_views(c, manifest)
             db.commit()
         except Exception:

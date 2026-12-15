@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { post, useHealth, useLoader } from '../api/client'
 import type { AICondition, AIQueryResult } from '../api/types'
 import { datasetNames, formatCategory, label, number, serviceStates, setTitle, typeNames } from '../labels'
@@ -18,7 +18,7 @@ const promptExamples = [
 
 const fieldMeta: Record<string, { badge: string; negative?: boolean }> = {
   includes_herb: { badge: '包含药味' },
-  excludes_herb: { badge: '排除药味', negative: true },
+  excludes_herb: { badge: '来源未记录', negative: true },
   associated_pattern: { badge: '关联证候' },
   source_dynasty: { badge: '出处朝代' },
   category: { badge: '功用分类' },
@@ -30,6 +30,8 @@ const fieldMeta: Record<string, { badge: string; negative?: boolean }> = {
 setTitle('AI 条件查询')
 
 // Not kept in the URL: a refresh or a shared link would otherwise repeat a billed model call.
+type Mode = 'question' | 'filters'
+const mode = ref<Mode>('question')
 const question = ref('')
 const inputEl = ref<HTMLInputElement | null>(null)
 const request = shallowRef<Record<string, unknown>>({})
@@ -37,11 +39,11 @@ const choices = ref<Record<string, string>>({})
 // A resubmission sends only resolved conditions; keep showing what the original question could not run.
 const carried = ref<string[]>([])
 const unsupported = computed(() => [...new Set([...carried.value, ...(data.value?.unsupported ?? [])])])
-const { data, error, loading, load } = useLoader(signal => post<AIQueryResult>('/ai/query', request.value, { signal }))
+const { data, error, loading, load, cancel } = useLoader(signal => post<AIQueryResult>('/ai/query', request.value, { signal }))
 const health = useHealth()
 onMounted(() => void health.load())
 
-const modelStatus = computed(() => health.modelStatus.value ?? 'verified')
+const modelStatus = computed(() => health.modelStatus.value ?? 'unknown')
 const modelReady = health.modelReady
 const modelStateClass = computed(() => {
   if (modelReady.value) return 'verified'
@@ -49,6 +51,7 @@ const modelStateClass = computed(() => {
   return ''
 })
 const modelStateLabel = computed(() => {
+  if (health.error.value) return '检测失败'
   if (!health.data.value) return '检测中'
   return label(serviceStates, modelStatus.value) || '状态未知'
 })
@@ -71,7 +74,7 @@ function formatConditionValue(item: AICondition): string {
   if (colonIdx !== -1) return raw.slice(colonIdx + 1).trim()
   const asciiColonIdx = raw.indexOf(': ')
   if (asciiColonIdx !== -1) return raw.slice(asciiColonIdx + 2).trim()
-  for (const prefix of ['名称包含 ', '包含 ', '不含 ']) {
+  for (const prefix of ['名称包含 ', '包含 ', '来源未记录含有 ', '不含 ']) {
     if (raw.startsWith(prefix)) return raw.slice(prefix.length).trim()
   }
   return item.value || raw
@@ -84,9 +87,50 @@ function submit(body: Record<string, unknown>, keep: string[] = []) {
   void load()
 }
 
-function ask(text = question.value) {
-  question.value = text
-  if (text.trim()) submit({ question: text.trim() })
+const target = ref('formula')
+const ingredients = ref({ name_contains: '', includes_herb: '', excludes_herb: '' })
+const conditions = computed(() => Object.entries(ingredients.value)
+  .filter(([, value]) => value.trim()).map(([field, value]) => ({ field, value: value.trim() })))
+
+function searchLocal() {
+  if (loading.value || !conditions.value.length) return
+  submit({ target_type: target.value, conditions: conditions.value })
+}
+
+function resetLocal() {
+  ingredients.value = { name_contains: '', includes_herb: '', excludes_herb: '' }
+}
+
+// Keep both drafts and the last result in memory only. Changing tabs never submits a request.
+function snapshot() {
+  return { request: request.value, data: data.value, error: error.value, choices: choices.value, carried: carried.value }
+}
+const saved: Record<Mode, ReturnType<typeof snapshot>> = { question: snapshot(), filters: snapshot() }
+function selectMode(next: Mode) {
+  if (loading.value || next === mode.value) return
+  saved[mode.value] = snapshot()
+  mode.value = next
+  const state = saved[next]
+  request.value = state.request
+  data.value = state.data
+  error.value = state.error
+  choices.value = state.choices
+  carried.value = state.carried
+}
+
+watch([question, ingredients, target], () => {
+  cancel()
+  data.value = null
+  error.value = null
+  choices.value = {}
+  request.value = {}
+  carried.value = []
+}, { flush: 'sync', deep: true })
+
+function ask() {
+  if (modelReady.value && !loading.value && question.value.trim()) {
+    submit({ question: question.value.trim() })
+  }
 }
 
 function clearQuestion() {
@@ -104,70 +148,118 @@ function resubmit(result: AIQueryResult) {
 </script>
 
 <template>
-  <header class="page-header">
+  <header class="page-header folio" data-plate="pharmacy">
+    <span class="folio-kicker">问方 · 条件检索</span>
     <div class="page-header__main">
       <div>
         <h1 tabindex="-1">AI 条件查询</h1>
         <p class="page-header__sub">
-          用自然语言描述目标方剂、中药、饮片或中成药，模型将其解析为结构化条件后由数据库精确执行。
+          用一句话查找条目，或按配伍条件检索本地库。
         </p>
       </div>
       <div class="page-header__meta" role="status">
-        <span :class="['state', modelStateClass]">模型：{{ modelStateLabel }}</span>
+        <span :class="['state', modelStateClass]">{{ health.modelService.value?.model || '模型' }} · {{ modelStateLabel }}</span>
       </div>
     </div>
   </header>
 
-  <section class="panel panel--elevated detail-section composer-panel" aria-label="自然语言条件输入">
-    <p v-if="!modelReady" class="notice-text model-notice" role="status">
-      模型未就绪：{{ health.modelService.value?.message || '尚未完成真实调用验证' }}，仍可尝试提交。
-    </p>
-
-    <form class="composer-form" @submit.prevent="ask()">
-      <label class="sr-only" for="question">问题</label>
-      <div class="search-input-shell">
-        <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <circle cx="8.75" cy="8.75" r="5.5" stroke="currentColor" stroke-width="1.6" />
-          <line x1="12.9" y1="12.9" x2="17" y2="17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-        </svg>
-        <input
-          id="question"
-          ref="inputEl"
-          v-model="question"
-          name="question"
-          type="text"
-          autocomplete="off"
-          :maxlength="MAX_LENGTH"
-          placeholder="例如：含甘草的补益剂、出自宋代的方剂…"
-        />
-        <span v-if="question.length > 0" :class="['char-hint', { 'near-limit': nearLimit }]" aria-live="polite">
-          {{ question.length }}/{{ MAX_LENGTH }}
-        </span>
-        <button
-          v-if="question.length > 0 && !loading"
-          type="button"
-          class="clear-btn"
-          aria-label="清空问题"
-          @click="clearQuestion"
-        >×</button>
-      </div>
-      <button type="submit" class="primary-button composer-submit" :disabled="loading || !question.trim()">
-        {{ loading ? '查询中…' : '查询' }}
+  <div class="panel panel--elevated detail-section composer-panel">
+    <div class="query-switch" role="group" aria-label="查询方式" :class="{ filters: mode === 'filters' }">
+      <button type="button" :aria-pressed="mode === 'question'" :disabled="loading" @click="selectMode('question')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 2v6m-3-3h6"/></svg>自然语言
       </button>
-    </form>
-
-    <div class="prompt-row" aria-label="示例问句">
-      <span class="prompt-label">示例：</span>
-      <button
-        v-for="example in promptExamples"
-        :key="example"
-        type="button"
-        class="chip"
-        :disabled="loading"
-        @click="ask(example)"
-      >{{ example }}</button>
+      <button type="button" :aria-pressed="mode === 'filters'" :disabled="loading" @click="selectMode('filters')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7h3m6 0h11m-20 10h11m6 0h3"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>配伍条件
+      </button>
     </div>
-  </section>
+    <section v-show="mode === 'question'" class="natural-query" aria-label="自然语言条件输入">
+      <div class="section-heading ask-head">
+        <h2 class="sr-only">自然语言检索</h2>
+        <span v-if="modelReady" class="model-cost">问题会发送至模型服务并按量计费，请勿填写个人信息。</span>
+        <button v-else type="button" class="text-button" :disabled="health.loading.value" @click="health.load()">重新检测</button>
+      </div>
+      <p v-if="!modelReady" class="notice-text model-notice" role="status">
+        {{ health.loading.value ? '正在检测模型…' : '模型尚未就绪，暂时无法提交。' }}
+        可试填示例，或<button class="text-button" type="button" @click="selectMode('filters')">切换到本地检索</button>。
+      </p>
+
+      <form class="composer-form" @submit.prevent="ask()">
+        <label class="sr-only" for="question">问题</label>
+        <div class="search-input-shell">
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="8.75" cy="8.75" r="5.5" stroke="currentColor" stroke-width="1.6" />
+            <line x1="12.9" y1="12.9" x2="17" y2="17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <input
+            id="question"
+            ref="inputEl"
+            v-model="question"
+            name="question"
+            :readonly="loading"
+            type="text"
+            autocomplete="off"
+            :maxlength="MAX_LENGTH"
+            placeholder="例如，含甘草的补益剂"
+          />
+          <span v-if="question.length > 0" :class="['char-hint', { 'near-limit': nearLimit }]" aria-live="polite">
+            {{ question.length }}/{{ MAX_LENGTH }}
+          </span>
+          <button
+            v-if="question.length > 0 && !loading"
+            type="button"
+            class="clear-btn"
+            aria-label="清空问题"
+            @click="clearQuestion"
+          >×</button>
+        </div>
+        <button type="submit" class="primary-button composer-submit" :disabled="!modelReady || loading || !question.trim()">
+          <svg v-if="!loading" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 3 3 10l8 3 3 8 7-18Zm0 0L11 13"/></svg>
+          {{ loading ? '查询中…' : '查询' }}
+        </button>
+      </form>
+
+      <div class="prompt-row" aria-label="示例问句">
+        <span class="prompt-label">示例：</span>
+        <button
+          v-for="example in promptExamples"
+          :key="example"
+          type="button"
+          class="chip"
+          :disabled="loading"
+          :aria-pressed="question === example"
+          @click="question = example; inputEl?.focus()"
+        >{{ example }}</button>
+      </div>
+    </section>
+
+    <section v-show="mode === 'filters'" class="local-query" aria-labelledby="local-title">
+      <div class="section-heading">
+        <h2 id="local-title" class="sr-only">配伍条件检索</h2>
+        <span>直接查询本地数据库，无需模型</span>
+      </div>
+      <form class="local-fields" @submit.prevent="searchLocal">
+        <label>查询对象
+          <select v-model="target">
+            <option value="formula">经典方剂</option>
+            <option value="patent_medicine">中成药</option>
+          </select>
+        </label>
+        <label>名称包含
+          <input v-model="ingredients.name_contains" type="search" maxlength="40" :placeholder="target === 'formula' ? '如 四君子' : '如 百部丸'">
+        </label>
+        <label>含有药味
+          <input v-model="ingredients.includes_herb" type="search" maxlength="40" placeholder="如 甘草">
+        </label>
+        <label>排除药味
+          <input v-model="ingredients.excludes_herb" type="search" maxlength="40" placeholder="如 桂枝">
+        </label>
+        <button type="submit" class="primary-button" :disabled="loading || !conditions.length">按条件检索</button>
+        <button type="button" class="text-button" :disabled="!conditions.length" @click="resetLocal">重置</button>
+      </form>
+      <p>每个药味栏可填一味药。排除检索会跳过成分未知的条目，结果仅表示来源中没有相关记录。</p>
+    </section>
+
+  </div>
 
   <div v-if="loading || error || data" class="query-output">
     <StateView :loading="loading" :error="error" @retry="load">
@@ -297,6 +389,63 @@ function resubmit(result: AIQueryResult) {
 </template>
 
 <style scoped>
+.composer-panel { border-color:#d6dbcd; padding:24px 28px; box-shadow:0 6px 24px #38301708; }
+.model-cost { font-size:13px; color:var(--qh-ink-muted); }
+.ask-head { align-items:center; flex-wrap:wrap; }
+.query-switch {
+  position:relative; isolation:isolate; display:grid; grid-template-columns:1fr 1fr;
+  max-width:314px; padding:4px; background:#e9eee7; border-radius:15px;
+  box-shadow:inset 0 1px 3px #254a3512;
+}
+.query-switch::before {
+  content:""; position:absolute; inset:4px auto 4px 4px; width:calc(50% - 4px); z-index:-1;
+  background:#fffefa; border-radius:11px; box-shadow:0 2px 6px #163a2820,0 1px 1px #163a2812;
+}
+.query-switch.filters::before { transform:translateX(100%); }
+.query-switch button {
+  display:flex; gap:8px; align-items:center; justify-content:center;
+  font-size:15px; color:#57635f; border:0; border-radius:11px; background:transparent; min-height:40px;
+  transition:var(--qh-transition);
+}
+.query-switch button[aria-pressed=true] { color:#124d3b; font-weight:650; }
+.query-switch svg, .composer-submit svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+.composer-panel { position:relative; }
+.natural-query, .local-query { padding-top:20px; }
+.natural-query .section-heading, .local-query .section-heading { margin:0; min-height:0; }
+@media (min-width:920px) {
+  .natural-query .section-heading, .local-query .section-heading { position:absolute; top:36px; right:28px; }
+}
+@media (max-width:919px) {
+  .natural-query .section-heading, .local-query .section-heading { margin-bottom:10px; }
+  .query-switch { max-width:100%; }
+  .natural-query, .local-query { padding-top:12px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .query-switch::before { transition:transform 300ms var(--qh-spring); }
+  .natural-query .composer-form, .prompt-row, .local-fields, .local-query p { animation:switch-panel 225ms var(--qh-ease-out); }
+  .local-fields, .local-query p { --offset:10px; }
+  @keyframes switch-panel { from { opacity:.15; transform:translateX(var(--offset,-10px)); } }
+}
+.prompt-row .chip[aria-pressed=true] { background:#d4e8d9; border:1px solid #7d998a; }
+.composer-form .composer-submit { gap:8px; border-radius:12px; }
+.composer-form .search-input-shell { border-radius:12px; }
+.composer-form .search-input-shell { min-height:54px; background:#fffefb; }
+.composer-form .composer-submit { min-width:112px; }
+.prompt-row .chip { background:#edf3ed; color:var(--qh-primary); border:1px solid transparent; }
+.prompt-row .chip:hover { border-color:#739985; }
+@media (max-width:720px) { .composer-panel { padding:16px; } .model-cost { font-size:12px; } }
+
+.local-query span, .local-query p { color: var(--qh-ink-muted); font-size: 13px; }
+.local-query p { margin: 16px 0 0; }
+.local-fields { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
+.local-fields label { flex: 1 1 132px; min-width: 0; font-size: 14px; color: var(--qh-ink-secondary); }
+.local-fields input, .local-fields select { display: block; width: 100%; margin-top: 7px; background: var(--qh-surface); border: 1px solid var(--qh-border-strong); border-radius: 8px; padding: 8px 11px; }
+.local-fields button, .local-fields input, .local-fields select { min-height: 44px; }
+@media(max-width: 650px) {
+  .local-fields { gap: 12px; }
+  .local-fields label { flex-basis: 44%; }
+  .local-fields button[type=submit] { flex: 1; }
+}
 .model-notice {
   margin-bottom: var(--qh-space-3);
 }
@@ -571,6 +720,12 @@ function resubmit(result: AIQueryResult) {
   .composer-form {
     flex-direction: column;
   }
+  .composer-form .search-input-shell { flex:0 0 auto; min-height:48px; padding:0 10px; }
+  .composer-form .clear-btn { width:32px; height:32px; }
+  .composer-form .composer-submit { min-height:46px; }
+  .prompt-row { gap:8px; }
+  .prompt-row .chip { min-height:38px; }
+  .char-hint:not(.near-limit) { display:none; }
 
   .composer-submit {
     width: 100%;

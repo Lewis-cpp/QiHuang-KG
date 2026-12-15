@@ -1,0 +1,11 @@
+{
+  "build_id": "5c62d58a53727c026f8d1c83f6678cc621dd517af1e3ed6dedd5fa9566c510ee",
+  "core_build_id": "200363c94e4b30d7048794c4bb8eb950ef6598074738372471b9678bb152a70c",
+  "evidence_sha256": "371d0705bd29302b76a3bfd3fe4057e7cdf2128deea209655c9de563a8a4cfed",
+  "scripts_sha256": {
+    "scripts/import_core.py": "ddc71fb3b6abf6c3e8efbffb81989f2c3e5c734a4c8fdb642b458eb779145420",
+    "scripts/schema.sql": "be4848797321750e1ddf564aa849084c6690977d18e8e51643d2d315b2f1f06d",
+    "scripts/prepare_data.py": "33dd8028f21807293385e0b860bf8eb1bcfc5ef89abd9632d341bcf71ec8b658",
+    "scripts/schema-vastbase.sql": "32d739ffcb6bbef29e56403fbc067dd7f64427302baee12c7211f60845066cb1"
+  }
+}

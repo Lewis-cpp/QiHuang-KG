@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, useLoader } from '../api/client'
 import type { GraphPage, RelationPage } from '../api/types'
@@ -55,11 +55,15 @@ setTitle('关系图谱')
 
 const canvas = shallowRef<Canvas>(emptyCanvas())
 const selected = ref<Selection>(null)
+const overlay = shallowRef<RelationPage | null>(null)
+const neighborhood = shallowRef<Canvas>(emptyCanvas())
+const overlayEdges = computed(() => new Set([...canvas.value.edges.keys()].filter(id => !neighborhood.value.edges.has(id))))
 const limitHit = ref<{ id: string; label: string; nodes: number; edges: number } | null>(null)
 const expanding = ref<string | null>(null)
 const lastExpansion = ref<string | null>(null)
 const canvasRef = ref<InstanceType<typeof GraphCanvas> | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
+const overlayRef = ref<HTMLElement | null>(null)
 const inspectorRef = ref<HTMLElement | null>(null)
 const legendOpen = ref(false)
 const isFullscreen = ref(false)
@@ -123,6 +127,8 @@ function reset() {
   expanding.value = null
   const merged = mergeHop(emptyCanvas(), page)
   canvas.value = merged.ok ? merged.canvas : emptyCanvas()
+  overlay.value = null
+  neighborhood.value = canvas.value
   selected.value = { kind: 'node', id: page.center }
   lastExpansion.value = page.center
   limitHit.value = null
@@ -147,7 +153,7 @@ function apply(merge: Merge, id: string, name: string) {
 // spec §6.4: clicking a node requests its one-hop neighborhood and merges the result by ID.
 async function expand(id: string) {
   selected.value = { kind: 'node', id }
-  if (canvas.value.expanded.has(id) || (expansion.loading.value && expanding.value === id)) return
+  if (loading.value || canvas.value.expanded.has(id) || (expansion.loading.value && expanding.value === id)) return
   expanding.value = id
   const page = await expansion.load(id)
   if (!page) {
@@ -155,11 +161,27 @@ async function expand(id: string) {
     return
   }
   expanding.value = null
-  if (apply(mergeHop(canvas.value, page), id, page.nodes[0].label)) lastExpansion.value = id
+  const base = mergeHop(neighborhood.value, page)
+  const merged = base.ok && overlay.value ? mergePaths(base.canvas, overlay.value) : base
+  if (apply(merged, id, page.nodes[0].label) && base.ok) {
+    neighborhood.value = base.canvas
+    lastExpansion.value = id
+  }
 }
 
 function showPaths(page: RelationPage) {
-  apply(mergePaths(canvas.value, page), page.entity_id, page.nodes[page.entity_id]?.label ?? '')
+  if (apply(mergePaths(neighborhood.value, page), page.entity_id, page.nodes[page.entity_id]?.label ?? '')) {
+    overlay.value = page
+    selected.value = { kind: 'node', id: page.entity_id }
+    void nextTick(() => overlayRef.value?.scrollIntoView({ block: 'start' }))
+  }
+}
+
+function removeOverlay() {
+  canvas.value = neighborhood.value
+  overlay.value = null
+  selected.value = { kind: 'node', id: props.id }
+  limitHit.value = null
 }
 
 function setRelation(relation: string, on: boolean) {
@@ -203,7 +225,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
     @retry="load"
   >
     <template v-if="data && center">
-      <header class="page-header page-header--compact graph-page-header">
+      <header class="page-header page-header--compact graph-page-header" data-plate="landscape">
         <div class="graph-header-row">
           <div class="graph-title-group">
             <h1 tabindex="-1">
@@ -217,7 +239,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
 
       <div class="graph-toolbar">
         <div v-if="filterOptions.length" class="filter-bar" role="group" aria-label="按关系类型筛选（不选即全部）">
-          <span class="filter-label">关系筛选</span>
+          <span class="filter-label">一跳关系筛选</span>
           <label
             v-for="r in filterOptions"
             :key="r"
@@ -262,6 +284,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
           <span class="capacity-copy" :class="{ 'is-warn': isNearLimit }">
             节点 {{ canvas.nodes.size }}/{{ CANVAS_LIMITS.nodes }} · 边 {{ canvas.edges.size }}/{{ CANVAS_LIMITS.edges }}
           </span>
+          <span v-if="canvas.nodes.size > 27" class="capacity-note">悬停查看名称，放大至 150% 显示全部</span>
           <span v-if="expanding" class="capacity-note is-expanding">
             正在展开「{{ nodeName(expanding) }}」…
           </span>
@@ -283,11 +306,16 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
       </div>
       <p v-if="expansion.error.value && expansion.error.value.status !== 409" class="error" role="alert">展开失败：{{ expansion.error.value.message }}</p>
 
+      <div v-if="overlay" ref="overlayRef" class="path-overlay" role="status">
+        <span>已叠加 {{ overlay.paths.length }} 条两跳路径，新增 {{ overlayEdges.size }} 条关系（金色虚线）。一跳筛选不影响这些路径。</span>
+        <button type="button" class="ghost-button" @click="removeOverlay">移除叠加路径</button>
+      </div>
       <div class="graph-layout">
         <div ref="stageRef" class="graph-stage" :class="{ 'is-fullscreen': isFullscreen }">
           <GraphCanvas
             ref="canvasRef"
             :canvas="canvas"
+            :overlay-edges="overlayEdges"
             :center-id="center.id"
             :selected="selected"
             @node="expand"
@@ -317,6 +345,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
                   title="放大"
                   @click="canvasRef?.zoomIn()"
                 >+</button>
+                <span class="scale-reading" aria-label="当前缩放比例">{{ canvasRef?.zoomPercent ?? 100 }}%</span>
                 <button
                   type="button"
                   class="hud-btn hud-symbol"
@@ -538,6 +567,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
       </div>
 
       <TwoHopPaths
+        :busy="loading"
         v-if="center.type === 'herb'"
         :herb-id="center.id"
         :herb-label="center.label"
@@ -628,6 +658,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
 </template>
 
 <style scoped>
+.path-overlay { scroll-margin-top:96px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:14px; padding:10px 16px; background:var(--qh-surface-warm); border:1px solid var(--qh-amber-border); border-radius:10px; color:var(--qh-amber); }
 /* Compact Header & Single-Row Filter Bar: Keeps 580px Canvas Fully Above 900px Fold (y < 240px) */
 .graph-page-header,
 .graph-title-placeholder {
@@ -883,7 +914,7 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
 }
 
 .hud-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  background-color:var(--qh-primary-soft);
 }
 
 .hud-symbol {
@@ -1320,5 +1351,36 @@ const dashArray = (relation: string) => (relationStyles[relation]?.dash ?? []).j
   .relation-drawer {
     padding: 14px 16px;
   }
+}
+.graph-page-header {
+  background:linear-gradient(90deg,#fffbef 12%,#fff8e5e8 36%,#fff8e536 73%),var(--painting) right 52% / cover;
+  margin-top:16px; padding:16px 22px; border-radius:15px; border:1px solid #b78a5233;
+}
+.graph-header-row { width:100%; }
+.graph-page-header h1 { font-size:clamp(22px,2.1vw,30px); overflow-wrap:anywhere; }
+.graph-kicker { color:#375443; letter-spacing:.12em; }
+.graph-page-header .ghost-button { background:#fffef6ec; }
+.graph-toolbar { border-radius:14px; box-shadow:0 2px 6px #19391f06; }
+.hud-zoom-group { border-radius:14px; background:#fffefaec; box-shadow:0 4px 14px #1f453115; }
+.hud-btn { min-height:36px; border-radius:10px; font-size:13px; }
+.hud-symbol { min-width:36px; font-size:19px; font-weight:500; color:#194d37; }
+.scale-reading { min-width:43px; font-size:13px; text-align:center; font-variant-numeric:tabular-nums; color:var(--qh-ink-secondary); }
+.graph-side { border-top:3px solid #417460; border-radius:15px; }
+@media (max-width:680px) {
+  .graph-page-header { padding:12px; }
+  .graph-kicker { display:none; }
+  .hud-btn { padding:4px 7px; }
+  .hud-symbol { min-width:32px; }
+  .graph-stage:not(.is-fullscreen) { display:flex; flex-direction:column; }
+  .graph-stage:not(.is-fullscreen) .stage-hud-bar {
+    position:static; order:-1; padding:7px; background:#f6f7f1; border-bottom:1px solid var(--qh-border);
+  }
+  .stage-hud-bar { gap:6px; top:6px; left:6px; right:6px; }
+  .hud-cluster[role=toolbar] { display:contents; }
+  .hud-zoom-group { pointer-events:auto; order:3; width:100%; justify-content:space-evenly; }
+  .hud-clear { pointer-events:auto; }
+  .hud-btn { min-height:38px; }
+  .stage-legend-popover { top:58px; }
+  .graph-stage:not(.is-fullscreen) :deep(.graph-canvas) { height:clamp(340px,48vh,445px); }
 }
 </style>

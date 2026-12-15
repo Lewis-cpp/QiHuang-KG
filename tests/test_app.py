@@ -88,7 +88,7 @@ def model_log_checks():
         assert "private-test-value" not in text
         ok, failed = [json.loads(line) for line in text.splitlines()]
         assert (ok["endpoint"], ok["prompt_version"], ok["status"], ok["request_id"]) == ("query", "query_v1", "ok", "call-1")
-        assert ok["question"] == "问" * 80 and ok["usage"] == {"total_tokens": 9} and ok["elapsed_ms"] >= 0
+        assert "question" not in ok and "问" not in text and "usage" not in ok and ok["elapsed_ms"] >= 0
         assert (failed["endpoint"], failed["status"]) == ("verify", "model_unavailable")
     assert model_client.SLOTS.acquire(blocking=False) and model_client.SLOTS.acquire(blocking=False)
     model_client.SLOTS.release(); model_client.SLOTS.release()
@@ -137,6 +137,49 @@ def main():
 
 
 class AppBootstrapAndModelClientTests(unittest.TestCase):
+    def test_provider_payload_and_private_configuration(self):
+        real_client = httpx.Client
+        selected = dict(base_url="https://api.deepseek.com", model="deepseek-flash", api_key="fixture",
+                        timeout=5, tokens=256, fingerprint="fixture")
+        def handler(request):
+            payload = json.loads(request.content)
+            self.assertEqual(payload["thinking"], {"type": "disabled"})
+            self.assertEqual(payload["max_tokens"], 256)
+            self.assertNotIn("max_completion_tokens", payload)
+            self.assertEqual(payload["response_format"]["type"], "json_object")
+            return httpx.Response(200, json={"model": "deepseek-flash", "usage": {"total_tokens": 15, "text": "x"},
+                                            "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+        with patch.object(model_client, "settings", return_value=selected), patch.object(model_client, "record"), \
+                patch.object(model_client.httpx, "Client", side_effect=lambda **kw: real_client(
+                    transport=httpx.MockTransport(handler), **kw)):
+            _, meta = model_client.complete_json("JSON", "fixture")
+            self.assertEqual(meta["usage"], {"total_tokens": 15})
+            selected["protected"] = True
+            with self.assertRaises(services.ServiceError):
+                model_client.complete_json("JSON", "fixture", log={"endpoint": "query"})
+        with patch.object(model_client, "config", return_value=dict(model="m", base_url="https://example.invalid",
+                                                                   credential_store="windows_dpapi")), \
+                patch.object(model_client, "dpapi") as decrypt:
+            with self.assertRaises(services.ServiceError):
+                model_client.settings()
+            decrypt.assert_not_called()
+
+    def test_local_ui_and_non_billable_validation(self):
+        client = TestClient(app)
+        with patch.object(model_client, "complete_json") as generate:
+            r = client.post("/api/v1/ai/query", json={"target_type": "formula", "conditions": []})
+            self.assertEqual(r.status_code, 422)
+            r = client.post("/api/v1/ai/query", json={"question": "测试"}, headers={"origin": "https://example.invalid"})
+            self.assertEqual(r.status_code, 403)
+            generate.assert_not_called()
+        self.assertEqual(client.get("/api/v1/health/live").headers["cache-control"], "no-store")
+
+    def test_prompt_examples_are_valid_json(self):
+        for prompt in (ROOT / "backend/prompts").glob("*.md"):
+            for line in prompt.read_text(encoding="utf-8").splitlines():
+                if line.startswith("{"):
+                    self.assertIsInstance(json.loads(line), dict)
+
     def test_app_health_readonly_and_model_client(self):
         main()
 

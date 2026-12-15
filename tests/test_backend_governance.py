@@ -274,7 +274,8 @@ class BackendGovernanceTests(unittest.TestCase):
             self.assertEqual(body["status"], "explanation_unavailable")
             self.assertEqual(body["attempts"], 2)
             self.assertEqual(len(calls), 2)
-            self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+            from private_files import is_private
+            self.assertTrue(is_private(log_path))
             entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
             validation_entries = [e for e in entries if e["status"] == "validation_failed"]
             self.assertEqual([e["attempt"] for e in validation_entries], [1, 2])
@@ -290,7 +291,7 @@ class BackendGovernanceTests(unittest.TestCase):
     def test_openapi_completeness_request_validation_and_safe_error_logging(self):
         spec = app.openapi()
         api_paths = [p for p in spec["paths"] if p.startswith("/api/v1/")]
-        self.assertEqual(len(api_paths), 16)
+        self.assertEqual(len(api_paths), 17)
         for path in api_paths:
             for method, operation in spec["paths"][path].items():
                 schema_200 = operation["responses"]["200"]["content"]["application/json"]["schema"]

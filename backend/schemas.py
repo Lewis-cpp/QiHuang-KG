@@ -43,6 +43,7 @@ class Service(BaseModel):
     status: str
     code: str | None = None
     message: str | None = None
+    queryable: bool | None = None
     projection: str | None = None
     version: str | None = None
     engine: str | None = None
@@ -193,6 +194,7 @@ class RelationPage(BaseModel):
     nodes: dict[str, Node]
     edges: dict[str, RelationEdge]
     note: str | None = None
+    pattern_count: int | None = None
     total: int
     limit: int
     offset: int
@@ -200,7 +202,7 @@ class RelationPage(BaseModel):
 
 
 class Match(BaseModel):
-    field: Literal['name', 'alias']
+    field: Literal['name', 'alias', 'pinyin', 'translation']
     text: str
 
 
@@ -314,7 +316,7 @@ class AIQueryRequest(BaseModel):
     """Either a question for the model, or conditions chosen after disambiguation (no model call)."""
     model_config = ConfigDict(extra='forbid')
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
-    conditions: list[AICondition] | None = Field(default=None, max_length=6)
+    conditions: list[AICondition] | None = Field(default=None, min_length=1, max_length=6)
     target_type: str | None = Field(default=None, max_length=40)
     build_id: str | None = Field(default=None, pattern=vocab.BUILD_ID_PATTERN)
 

@@ -21,7 +21,27 @@ const router = createRouter({
     { path: '/ai', component: AIQueryView },
     { path: '/:pathMatch(.*)*', component: NotFoundView },
   ],
-  scrollBehavior: (to, from, saved) => saved ?? (to.path === from.path ? undefined : { top: 0 }),
+  scrollBehavior(to, from, saved) {
+    if (!saved) return to.path === from.path && to.path !== '/' ? undefined : { top: 0 }
+    // A detail page grows as its relation sections arrive. Delay restoration until it can fit.
+    return new Promise(resolve => {
+      const finish = (restore: boolean) => {
+        observer.disconnect()
+        clearTimeout(timer)
+        window.removeEventListener('wheel', abort)
+        window.removeEventListener('touchstart', abort)
+        resolve(restore && router.currentRoute.value.fullPath === to.fullPath ? saved : false)
+      }
+      const abort = () => finish(false)
+      const observer = new ResizeObserver(() => {
+        if (document.documentElement.scrollHeight >= saved.top + innerHeight) finish(true)
+      })
+      const timer = setTimeout(() => finish(true), 2500)
+      observer.observe(document.body)
+      window.addEventListener('wheel', abort, { once: true })
+      window.addEventListener('touchstart', abort, { once: true })
+    })
+  },
 })
 
 // Move focus to the new page's heading so screen readers announce it; query-only changes keep focus.

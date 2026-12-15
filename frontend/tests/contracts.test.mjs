@@ -158,8 +158,8 @@ test('EA-03: api/types.ts interfaces, nullability, and literal unions match back
     Health: { keys: ['status', 'services'], nullable: [] },
     RelationEdge: { keys: ['id', 'relation', 'source_id', 'target_id', 'properties', 'quality_state', 'evidence_ids'], nullable: [] },
     RelationPage: {
-      keys: ['template', 'entity_id', 'paths', 'nodes', 'edges', 'note', 'total', 'limit', 'offset', 'build_id'],
-      nullable: ['note'],
+      keys: ['template', 'entity_id', 'paths', 'nodes', 'edges', 'note', 'pattern_count', 'total', 'limit', 'offset', 'build_id'],
+      nullable: ['note', 'pattern_count'],
     },
     GraphNode: { keys: ['id', 'type', 'label', 'category', 'usage'], nullable: ['category'] },
     GraphPage: {

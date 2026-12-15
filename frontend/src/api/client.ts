@@ -141,9 +141,9 @@ export function useHealth() {
   const modelStatus: ComputedRef<string | null> = computed(() =>
     modelService.value?.status ?? (loader.data.value ? 'unknown' : null),
   )
-  // True while the initial check is still in flight; false once health reports unverified or fails.
+  // Never enable a billable action until the check is complete.
   const modelReady = computed(() =>
-    loader.data.value ? modelStatus.value === 'verified' : loader.error.value === null,
+    modelStatus.value === 'verified' && !loader.loading.value && !loader.error.value,
   )
   return { ...loader, modelService, modelStatus, modelReady }
 }

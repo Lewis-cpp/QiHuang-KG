@@ -21,6 +21,7 @@ UNAVAILABLE_ERRORS = vocab.UNAVAILABLE_ERRORS
 CONNECT_KEYS = vocab.CONNECT_KEYS
 config_dir = vocab.config_dir
 ERROR_STATUS = {
+    "origin_denied": 403,
     "entity_not_found": 404, "evidence_not_found": 404, "not_found": 404,
     "method_not_allowed": 405,
     "snapshot_changed": 409, "invalid_query": 422, "invalid_type": 422,
@@ -219,14 +220,15 @@ def sample_source():
 def sample_graph(build_id=None):
     build = selected(build_id)["build_id"]
     with graph(readonly=True) as session:
-        marker = session.run("MATCH (p:Projection {scope:'bootstrap',build_id:$build,complete:true}) RETURN p", build=build).single()
+        marker = session.run("MATCH (p:Projection {scope:'bootstrap',build_id:$build,complete:true}) RETURN p.generation AS generation", build=build).single()
         if not marker:
             raise ServiceError("projection_not_ready", "当前批次的样例图尚未构建")
+        generation = marker.get("generation") or build
         nodes = session.run(
             "MATCH (n:Entity {build_id:$build}) "
             "WHERE n.scope='bootstrap' OR EXISTS { (n)-[:LINK {build_id:$build,scope:'bootstrap'}]-(:Entity {build_id:$build}) } "
-            "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=build).data()
+            "RETURN n.id AS id,n.label AS label,n.type AS type ORDER BY id", build=generation).data()
         edges = session.run("MATCH (s:Entity {build_id:$build})-[r:LINK {build_id:$build,scope:'bootstrap'}]->(t:Entity) "
                             "RETURN r.id AS id,s.id AS source_id,t.id AS target_id,r.relation AS relation,"
-                            "r.evidence_ids AS evidence_ids ORDER BY id", build=build).data()
+                            "r.evidence_ids AS evidence_ids ORDER BY id", build=generation).data()
     return dict(nodes=nodes, edges=edges, build_id=build, scope="bootstrap")

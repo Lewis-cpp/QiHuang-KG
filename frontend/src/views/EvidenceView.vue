@@ -3,7 +3,7 @@ import { computed, onMounted, watch } from 'vue'
 import { get, useLoader } from '../api/client'
 import type { EvidenceDetail } from '../api/types'
 import { relationStyles } from '../graph'
-import { evidenceKinds, label, refocusHeading, relationNames, setTitle, typeNames } from '../labels'
+import { edgePropertyNames, evidenceKinds, formatEdgeProperty, label, refocusHeading, relationNames, setTitle, typeNames } from '../labels'
 import CopyText from '../components/CopyText.vue'
 import StateView from '../components/StateView.vue'
 
@@ -18,6 +18,23 @@ watch(data, evidence => { if (evidence) refocusHeading() })
 
 const entityLink = (id: string) => `/entity/${encodeURIComponent(id)}`
 const json = (value: unknown) => JSON.stringify(value, null, 2)
+
+function brief(value: unknown): string {
+  if (value === null || typeof value !== 'object') return String(value ?? '')
+  const entries = Object.entries(value as Record<string, unknown>)
+  const parts = entries.flatMap(([field, v]) => {
+    const key = field === 'dosage' ? 'dosage_raw' : field
+    if (!Object.hasOwn(edgePropertyNames, key) || v == null || typeof v === 'object') return []
+    return [edgePropertyNames[key] + ' ' + formatEdgeProperty(key, v)]
+  })
+  if (parts.length) return parts.join(' · ').slice(0, 160)
+  const rows = entries
+    .filter(([, v]) => typeof v === 'string' && /[\u3400-\u9fff]/.test(v))
+    .slice(0, 3).map(([, v]) => String(v))
+  const raw = entries.filter(([, v]) => typeof v === 'string' || typeof v === 'number')
+    .slice(0, 3).map(([k, v]) => k + ' ' + String(v))
+  return (rows.length ? rows : raw).join(' · ').slice(0, 160) || '该字段为结构化记录，可展开核对各项原值。'
+}
 
 function formatLicense(statement: string): string {
   return statement
@@ -43,7 +60,8 @@ const hasDistinctExcerpt = computed(() => {
   <h1 v-if="!data" class="page-title" tabindex="-1">溯源证据详情</h1>
   <StateView :loading="loading" :error="error" invalid-is-not-found not-found-text="未找到该证据，链接可能已失效。" @retry="load">
     <template v-if="data">
-      <header class="page-header">
+      <header class="page-header folio" data-plate="study">
+        <span class="folio-kicker">溯源 · 原始记录</span>
         <div class="page-header__main">
           <h1 tabindex="-1">
             溯源证据详情<span class="tag cert-kind-tag" :data-ev-kind="data.kind">{{ label(evidenceKinds, data.kind) }}</span>
@@ -126,7 +144,14 @@ const hasDistinctExcerpt = computed(() => {
         <div class="raw-value-block">
           <p v-if="hasDistinctExcerpt" class="sub-label">原始值</p>
           <blockquote v-if="typeof data.raw_value === 'string'" class="classical-quote raw-quote">{{ data.raw_value }}</blockquote>
-          <pre v-else class="attr-json cert-json" translate="no">{{ json(data.raw_value) }}</pre>
+          <template v-else>
+            <p class="sub-label">所证字段 <code>{{ data.field_path || '整条记录' }}</code></p>
+            <blockquote v-if="!hasDistinctExcerpt" class="classical-quote raw-quote">{{ brief(data.raw_value) }}</blockquote>
+            <details class="fold">
+              <summary>查看完整字段值（JSON）</summary>
+              <pre class="attr-json cert-json" translate="no">{{ json(data.raw_value) }}</pre>
+            </details>
+          </template>
         </div>
       </section>
 
@@ -345,4 +370,10 @@ const hasDistinctExcerpt = computed(() => {
     padding: var(--qh-space-3) var(--qh-space-4);
   }
 }
+
+.claim-panel { border:1px solid #d5dacd; border-left:4px solid var(--qh-primary); background:linear-gradient(125deg,#fff,#fffdf5); }
+.raw-value-block .raw-quote { font: 19px/1.9 KaiTi, STKaiti, var(--qh-font-serif); color:#234739; background:#edf3ea; padding:16px 20px; border-radius:2px 12px 12px 2px; }
+.raw-value-block details { margin-top:16px; }
+.cert-json { border-radius:12px; font-size:13px; }
+.provenance-panel { box-shadow:none; }
 </style>

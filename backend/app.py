@@ -8,6 +8,7 @@ import traceback
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Path as PathParam, Query
+from urllib.parse import urlsplit
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
@@ -15,7 +16,7 @@ from starlette.exceptions import HTTPException
 from backend import ai, explain, graph, model_client, queries, schemas, services, vocab
 
 app = FastAPI(title="QiHuang-KG", version="0.3.0", description="中医药知识检索与学习 · 详情、来源证据与图谱",
-              responses={status: {"model": schemas.ErrorResponse} for status in (404, 405, 409, 422, 500, 502, 503)})
+              responses={status: {"model": schemas.ErrorResponse} for status in (403, 404, 405, 409, 422, 500, 502, 503)})
 HEALTH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qihuang-health")
 atexit.register(HEALTH_POOL.shutdown, wait=False)
 
@@ -43,8 +44,26 @@ def http_error(request, error):
 
 @app.middleware("http")
 async def unexpected_errors(request, call_next):
+    # Browser requests for model-backed endpoints must originate from this local UI.
+    if request.method == "POST" and request.url.path.startswith("/api/v1/ai/"):
+        origin = request.headers.get("origin")
+        allowed = {"localhost", "127.0.0.1", "::1", "testserver"}
+        try:
+            local = request.url.hostname in allowed
+            same_origin = not origin or (urlsplit(origin).scheme == request.url.scheme
+                                         and urlsplit(origin).netloc == request.headers.get("host"))
+        except ValueError:
+            local = same_origin = False
+        if not local or not same_origin or request.headers.get("sec-fetch-site") == "cross-site":
+            return service_error(request, services.ServiceError("origin_denied", "请从本机项目页面发起查询"))
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
     except Exception as error:
         # Never format str(error) (may contain DSNs/secrets); attach path and frames on LogRecord extra.
         logging.getLogger(__name__).error(
@@ -60,6 +79,7 @@ EntityID = Annotated[str, PathParam(pattern=ENTITY_PATTERN, description="来源:
 EvidenceID = Annotated[str, PathParam(pattern=vocab.EVIDENCE_ID_PATTERN, description="证据的稳定 ID")]
 BuildID = Annotated[str | None, Query(pattern=vocab.BUILD_ID_PATTERN, description="可选发布批次，不一致时返回 409")]
 Limit = Annotated[int, Query(ge=1, le=50, description="每页条数")]
+SearchOffset = Annotated[int, Query(ge=0, le=50000, description="检索目录起始位置")]
 Offset = Annotated[int, Query(ge=0, le=10000, description="跳过的条数")]
 
 
@@ -85,7 +105,11 @@ def health():
     components = dict(database=pg.result(), neo4j=neo4j.result(), model=model_client.status())
     components["neo4j"].setdefault("projection", "not_ready")
     ready = components["database"]["status"] == "ready"
-    all_verified = ready and components["neo4j"]["status"] == "ready" and components["model"]["status"] == "verified"
+    projection = components["neo4j"]
+    build = components["database"].get("build_id")
+    projection["queryable"] = bool(ready and build and projection["status"] == "ready"
+                                   and projection["projection"] == "full" and projection.get("build_id") == build)
+    all_verified = projection["queryable"] and components["model"]["status"] == "verified"
     return JSONResponse(status_code=200 if ready else 503, content=dict(
         status="ready" if all_verified else "degraded" if ready else "unavailable", services=components))
 
@@ -96,10 +120,10 @@ def stats(build_id: BuildID = None):
 
 
 @app.get("/api/v1/entities", response_model=schemas.EntityPage, summary="实体检索与类型目录")
-def entities(q: Annotated[str, Query(max_length=100, description="名称或别名；为空时按类型目录返回")] = "",
+def entities(q: Annotated[str, Query(max_length=100, description="按名称、别名、拼音或药性译名查询，留空浏览目录")] = "",
              type: Annotated[str | None, Query(description="实体类型")] = None,
              dataset: Annotated[Literal[vocab.DATASETS] | None, Query(description="来源数据集")] = None,
-             limit: Limit = 20, offset: Offset = 0, build_id: BuildID = None):
+             limit: Limit = 20, offset: SearchOffset = 0, build_id: BuildID = None):
     if type is not None and type not in vocab.TYPES:
         raise services.ServiceError("invalid_type", "不支持的实体类型")
     return queries.search_entities(q, type, dataset, limit, offset, build_id)
@@ -128,6 +152,12 @@ def graph_paths(template: Annotated[Literal[tuple(graph.PATH_TEMPLATES)], Query(
 @app.get("/api/v1/entities/{id}", response_model=schemas.EntityDetail, summary="实体详情")
 def entity_detail(id: EntityID, build_id: BuildID = None):
     return queries.entity_detail(id, build_id)
+
+
+@app.get("/api/v1/entities/{id}/explanation-materials", response_model=schemas.AIExplainResult,
+         summary="不调用模型，直接查阅方剂解释的原始材料")
+def explanation_materials(id: EntityID, build_id: BuildID = None):
+    return explain.materials_only(id, build_id)
 
 
 @app.get("/api/v1/entities/{id}/evidence", response_model=schemas.EvidencePage, summary="实体证据分页")

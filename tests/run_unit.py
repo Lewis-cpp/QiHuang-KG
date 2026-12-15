@@ -11,6 +11,7 @@ Guarantees:
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -60,6 +61,7 @@ def discover_modules(skip_pipeline: bool) -> list[str]:
 
 def clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
+    env["PYTHONUTF8"] = "1"
     return env
 
 
@@ -84,8 +86,9 @@ def main() -> int:
     timings: list[tuple[str, float]] = []
     total_started = time.perf_counter()
 
-    timings.append(("frontend:build", run_step("frontend build & vue-tsc", ["npm", "--prefix", "frontend", "run", "build"], env)))
-    timings.append(("frontend:test", run_step("frontend node --test", ["npm", "--prefix", "frontend", "test"], env)))
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or "npm"
+    timings.append(("frontend:build", run_step("frontend build & vue-tsc", [npm, "--prefix", "frontend", "run", "build"], env)))
+    timings.append(("frontend:test", run_step("frontend node --test", [npm, "--prefix", "frontend", "test"], env)))
 
     modules = discover_modules(args.skip_pipeline)
     for mod in modules:

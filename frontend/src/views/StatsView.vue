@@ -51,7 +51,7 @@ function shareText(count: number, total: number): string {
     <div class="page-header__main">
       <div>
         <h1 tabindex="-1">数据统计</h1>
-        <p class="page-header__sub">全库去重实体、业务关系、溯源证据规模及底层服务运行状态。</p>
+        <p class="page-header__sub">查看全库收录规模与服务状态。选择实体类型，可直接浏览对应条目。</p>
       </div>
     </div>
   </header>
@@ -108,7 +108,9 @@ function shareText(count: number, total: number): string {
               <tr v-for="[type, count] in sorted(stats.data.value.entity_types)" :key="type">
                 <td class="dist-cell">
                   <div class="dist-label-row">
-                    <span class="kind-badge" :data-kind="type">{{ label(typeNames, type) }}</span>
+                    <RouterLink class="kind-badge type-link" :data-kind="type" :to="{ path: '/', query: { type } }">
+                      {{ label(typeNames, type) }} <span aria-hidden="true">↗</span>
+                    </RouterLink>
                     <span class="share-pct">{{ shareText(count, sum(stats.data.value.entity_types)) }}</span>
                   </div>
                   <div class="bar-track" aria-hidden="true">
@@ -242,7 +244,7 @@ function shareText(count: number, total: number): string {
             </span>
           </div>
           <small v-if="key === 'neo4j'" class="muted">
-            {{ meta.role }} · 图投影：{{ label(projectionNames, health.data.value.services.neo4j?.projection) || '未知' }}
+            {{ meta.role }} · 图投影：{{ label(projectionNames, health.data.value.services.neo4j?.projection) || '未知' }} · {{ health.data.value.services.neo4j?.queryable ? '可查询' : '完整图谱不可查询' }}
           </small>
           <small v-else class="muted">{{ meta.role }}</small>
           <small v-if="health.data.value.services[key]?.message" class="service-msg">
@@ -266,7 +268,9 @@ function shareText(count: number, total: number): string {
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr);
   gap: var(--qh-space-5);
   padding: var(--qh-space-5) 28px;
-  background: linear-gradient(135deg, var(--qh-primary) 0%, var(--qh-primary-hover) 100%);
+  background:
+    linear-gradient(100deg,#123b32f7 0%,#133d34da 22%,#24534336 47%,#122f29ad 100%),
+    url("../assets/rivers.webp") center 52% / cover, #204438;
   border-radius: var(--qh-radius-lg);
   box-shadow: var(--qh-shadow-md);
   color: var(--qh-ink-on-primary);
@@ -312,7 +316,8 @@ function shareText(count: number, total: number): string {
 .kpi-item {
   padding: var(--qh-space-3) var(--qh-space-4);
   border-radius: var(--qh-radius-md);
-  background-color: rgba(255, 254, 250, 0.08);
+  background-color: #123d36c9;
+  backdrop-filter: blur(7px);
   border: 1px solid rgba(248, 252, 249, 0.14);
   min-width: 0;
 }
@@ -508,6 +513,7 @@ function shareText(count: number, total: number): string {
 
 @media (max-width: 960px) {
   .stats-overview {
+    background-image:linear-gradient(112deg,#12372ff5,#133d3499 52%,#143e3333),url("../assets/rivers.webp");
     grid-template-columns: 1fr;
     padding: var(--qh-space-5);
   }
@@ -568,5 +574,14 @@ function shareText(count: number, total: number): string {
   .metric-bar-cell {
     min-width: 64px;
   }
+}
+.type-link { gap:6px; min-height:30px; transition:var(--qh-transition); }
+.type-link span { font-size:14px; }
+.type-link:hover, .type-link:focus-visible { box-shadow:0 0 0 2px var(--qh-primary); }
+tr:has(.type-link):is(:hover,:focus-within) { background:#f2f7f0; }
+@media (prefers-reduced-motion:no-preference) {
+  .bar-fill { transform-origin:left; animation:bar-grow 480ms var(--qh-ease-out); }
+  @keyframes bar-grow { from { transform:scaleX(0); } }
+  .type-link:active { scale:.96; }
 }
 </style>

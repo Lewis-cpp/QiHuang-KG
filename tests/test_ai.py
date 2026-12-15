@@ -207,6 +207,17 @@ class AIQueryContractTests(unittest.TestCase):
     def test_entity_resolution(self):
         resolution_checks()
 
+    def test_missing_ingredients_are_unknown(self):
+        for label, herb in [('百部丸', '百部'), ('黄芪三七口服液', '黄芪')]:
+            result = ai.answer('patent_medicine', [cond('name_contains', label), cond('excludes_herb', herb)])
+            self.assertEqual(result['status'], 'ok')
+            self.assertFalse(any(row['label'] == label for row in result['results']['items']))
+            self.assertIn('成分未知', result['coverage_note'])
+        def without(herb):
+            return ids(ai.answer('formula', [cond('name_contains', '四君子汤'), cond('excludes_herb', herb)]))
+        self.assertNotIn(services.SAMPLE_FORMULA, without('人参'))
+        self.assertIn(services.SAMPLE_FORMULA, without('黄芪'))
+
     def test_sql_queries_against_independent_sets(self):
         query_checks()
 

@@ -23,7 +23,7 @@ WRITE_PRIVILEGES = "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
 def reader_settings(path, admin):
     require(path.is_file(), f"Missing reader config: {path.name}")
     try:
-        reader = json.loads(path.read_text())
+        reader = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         raise ValueError(f"Invalid JSON in {path.name}") from None
     require(isinstance(reader, dict) and {"host", "port", "dbname", "user"} <= reader.keys(),
@@ -37,65 +37,67 @@ def reader_settings(path, admin):
     return reader
 
 
-def grant(db, reader, schemas):
-    """One transaction: the role can log in and read the given schemas, and every other way to write is removed."""
-    from psycopg2 import sql
+def plan_reader(db, reader, schemas, dedicated=False):
+    """Read-only preflight. Existing logins must prove ownership before any grants."""
     name = reader["user"]
-    role = sql.Identifier(name)
-    hardened = []
     with db.cursor() as c:
         c.execute("SELECT current_database()")
-        database = sql.Identifier(c.fetchone()[0])
-        c.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,))
-        verb = "ALTER" if c.fetchone() else "CREATE"
-        c.execute(sql.SQL(verb + " ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %s").format(role),
-                  (reader["password"],))
-        # An existing role may carry attributes this script never set; clear those the server reports.
-        c.execute("SELECT * FROM pg_roles WHERE rolname=%s", (name,))
-        attributes = dict(zip((d[0] for d in c.description), c.fetchone()))
-        for column, option in (("rolreplication", "NOREPLICATION"), ("rolbypassrls", "NOBYPASSRLS")):
-            if attributes.get(column):
-                c.execute(sql.SQL("ALTER ROLE {} " + option).format(role))
-                hardened.append(f"ALTER ROLE {name} {option}")
-        # Membership allows SET ROLE to another account even when its privileges are not inherited. PostgreSQL 16
-        # keeps one grant per grantor and a plain REVOKE removes only the current user's, so name each grantor.
-        c.execute("SHOW server_version_num")
-        per_grantor = int(c.fetchone()[0]) >= 160000
-        memberships = ("SELECT g.rolname, r.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid "
-                       "JOIN pg_roles u ON u.oid=m.member LEFT JOIN pg_roles r ON r.oid=m.grantor "
-                       "WHERE u.rolname=%s ORDER BY g.rolname, r.rolname")
-        c.execute(memberships, (name,))
-        for granted, grantor in c.fetchall():
-            if per_grantor:
-                c.execute(sql.SQL("REVOKE {} FROM {} GRANTED BY {}").format(
-                    sql.Identifier(granted), role, sql.Identifier(grantor)))
-                hardened.append(f"REVOKE {granted} FROM {name} GRANTED BY {grantor}")
-            else:
-                c.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(granted), role))
-                hardened.append(f"REVOKE {granted} FROM {name}")
-        # REVOKE only warns when it removes nothing, so check the result.
-        c.execute(memberships, (name,))
-        remaining = sorted({granted for granted, _ in c.fetchall()})
-        require(not remaining, f"Reader is still a member of {remaining}; revoke it as a superuser")
-        # A per-database setting would override the role-wide read-only default.
-        c.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} RESET ALL").format(role, database))
-        c.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(role))
-        c.execute("SELECT EXISTS (SELECT 1 FROM pg_class WHERE relowner=r.oid) OR "
-                  "EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid) FROM pg_roles r WHERE r.rolname=%s",
-                  (name,))
-        require(not c.fetchone()[0], "Reader owns database objects; it would hold every privilege on them")
-        c.execute(sql.SQL("REVOKE CREATE, TEMPORARY ON DATABASE {} FROM {}").format(database, role))
+        dbname = c.fetchone()[0]
+        require(dbname == reader["dbname"], "Reader configuration targets a different database")
+        c.execute("SELECT shobj_description(oid, 'pg_authid'), rolsuper, rolcreatedb, rolcreaterole, "
+                  "EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid), "
+                  "EXISTS (SELECT 1 FROM pg_shdepend WHERE refclassid='pg_authid'::regclass "
+                  "AND refobjid=r.oid AND deptype='o') FROM pg_roles r WHERE rolname=%s", (name,))
+        row = c.fetchone()
+        tag = "QiHuang-KG reader / " + dbname
+        for schema in schemas:
+            c.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=%s AND table_name='build'", (schema,))
+            require(c.fetchone(), f"Not a release schema: {schema}")
+        return dict(database=dbname, role=name, schemas=schemas, action="reuse" if row else "create",
+                    managed=bool(row and row[0] == tag), tag=tag, conflicts=bool(row and (any(row[1:]) or
+                    row[0] not in (None, tag))), grants=["CONNECT", "USAGE", "SELECT"],
+                    public_changes=["REVOKE TEMPORARY on database if required",
+                                    "REVOKE CREATE on public if required"] if dedicated else [])
+
+
+def grant(db, reader, schemas, *, dedicated=False, adopt=False):
+    """Only change an account dedicated to this database. Never reset a password or membership."""
+    from psycopg2 import sql
+    import psycopg2
+    plan = plan_reader(db, reader, schemas, dedicated)
+    require(not plan["conflicts"], "Role has ownership, memberships, administrative privileges or unrelated metadata")
+    name = reader["user"]
+    role = sql.Identifier(name)
+    database = sql.Identifier(plan["database"])
+    verb = plan["action"]
+    hardened = []
+    with db.cursor() as c:
+        if verb == "create":
+            c.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %s").format(role),
+                      (reader["password"],))
+        else:
+            require(plan["managed"] or (adopt and name == "qihuang_reader"),
+                    "Unmanaged role. Use a new account or explicitly adopt the dedicated qihuang_reader")
+            with closing(psycopg2.connect(**reader)) as existing, existing.cursor() as probe:
+                probe.execute("SELECT current_user, current_database(), inet_server_addr(), inet_server_port()")
+                c.execute("SELECT %s, current_database(), inet_server_addr(), inet_server_port()", (name,))
+                require(probe.fetchone() == c.fetchone(), "Existing role credentials target a different server")
+            c.execute("SELECT * FROM pg_roles WHERE rolname=%s", (name,))
+            attrs = dict(zip((d[0] for d in c.description), c.fetchone()))
+            require(not (attrs.get("rolreplication") or attrs.get("rolbypassrls")), "Role has extra privileges")
+        if not plan["managed"]:
+            c.execute(sql.SQL("COMMENT ON ROLE {} IS %s").format(role), (plan["tag"],))
+        c.execute(sql.SQL("ALTER ROLE {} IN DATABASE {} SET default_transaction_read_only = on").format(role, database))
         c.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, role))
-        # PUBLIC may allow creating tables in public; revoking its default TEMPORARY privilege is extra hardening.
-        c.execute("SELECT n.nspname FROM pg_namespace n WHERE has_schema_privilege(%s, n.oid, 'CREATE') "
-                  "ORDER BY n.nspname", (name,))
-        for (schema,) in c.fetchall():
-            c.execute(sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(sql.Identifier(schema), role))
-            if schema == "public":
-                c.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-                hardened.append("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-        c.execute("SELECT has_database_privilege(%s, current_database(), 'TEMPORARY')", (name,))
-        if c.fetchone()[0]:
+        c.execute("SELECT has_schema_privilege(%s, 'public', 'CREATE'), "
+                  "has_database_privilege(%s, current_database(), 'TEMPORARY')", (name, name))
+        create, temp = c.fetchone()
+        require(dedicated or not (create or temp),
+                "Shared privileges require DBA review. Only use --dedicated on a dedicated database")
+        if create:
+            c.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+            hardened.append("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+        if temp:
             c.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(database))
             hardened.append("REVOKE TEMPORARY ON DATABASE FROM PUBLIC")
         tables = 0
@@ -104,9 +106,6 @@ def grant(db, reader, schemas):
                       (schema,))
             require(c.fetchone()[0] == 1, f"Not a release schema: {schema}")
             target = sql.Identifier(schema)
-            # Start from nothing so grants left by earlier runs or by hand cannot survive.
-            c.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(target, role))
-            c.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(target, role))
             c.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(target, role))
             c.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(target, role))
             c.execute("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -118,6 +117,11 @@ def grant(db, reader, schemas):
                 readable, writable = c.fetchone()
                 require(readable and not writable, f"Unexpected privileges on {schema}.{relation}")
                 tables += 1
+        # Do not publish grants to a role that could already write outside these schemas.
+        c.execute("SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                  "WHERE c.relkind IN ('r','p','v','m','f') AND n.nspname NOT IN ('pg_catalog','information_schema') "
+                  "AND has_table_privilege(%s,c.oid,%s) LIMIT 1", (name, WRITE_PRIVILEGES))
+        require(not c.fetchone(), "Reader has write privileges. Review existing grants before continuing")
         c.execute("SELECT n.nspname FROM pg_namespace n WHERE has_schema_privilege(%s, n.oid, 'CREATE')", (name,))
         require(not c.fetchall(), "Reader can still create objects in a schema")
         c.execute("SELECT has_database_privilege(%s,current_database(),'CREATE') OR "
@@ -194,24 +198,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("vastbase", "postgresql"), default="postgresql")
     parser.add_argument("--schema", action="append", help="Release schema; default: config/app.json. Repeatable")
+    parser.add_argument("--dry-run", action="store_true", help="Only print the plan, without writing")
+    parser.add_argument("--dedicated", action="store_true", help="Permit hardening PUBLIC on a dedicated database")
+    parser.add_argument("--adopt-existing", action="store_true", help="Adopt an unmarked dedicated qihuang_reader")
     args = parser.parse_args()
     admin_path = config_path(f"{args.engine}.json")
     if admin_path.is_file():
         try:
-            admin = json.loads(admin_path.read_text())
+            admin = json.loads(admin_path.read_text(encoding="utf-8"))
         except ValueError:
             raise ValueError(f"Invalid JSON in {admin_path.name}") from None
         require(isinstance(admin, dict), f"Invalid config object in {admin_path.name}")
     else:
         admin = {}
     reader = reader_settings(config_path(f"{args.engine}_reader.json"), admin)
+    if admin:
+        require(all(reader[k] == admin.get(k) for k in ("dbname", "host", "port")),
+                "Reader and import configuration must target the same database")
     if args.schema:
         schemas = args.schema
     else:
         app_path = config_path("app.json")
         require(app_path.is_file(), "Missing app.json; supply --schema or run setup_services.py")
         try:
-            app_data = json.loads(app_path.read_text())
+            app_data = json.loads(app_path.read_text(encoding="utf-8"))
         except ValueError:
             raise ValueError("Invalid JSON in app.json") from None
         require(isinstance(app_data, dict) and isinstance(app_data.get("schema"), str),
@@ -224,19 +234,13 @@ def main():
             c.execute("SELECT current_user")
             admin_user = c.fetchone()[0]
         require(reader["user"] != admin_user, "Reader must be a different role from the connected import account")
-        result = grant(db, reader, schemas)
-        try:
-            result["write_attempts_denied"] = verify_as_reader(reader, admin_user, schemas)
-        except ValueError:
-            # The login found a way to write, and the grants are already committed: lock the role out rather than
-            # leave a writable account in use. A rerun that passes logs it back in.
-            from psycopg2 import sql
-            with db.cursor() as c:
-                c.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(reader["user"])))
-            db.commit()
-            print(f"{reader['user']} can no longer log in; rerun this script after removing the cause",
-                  file=sys.stderr)
-            raise
+        plan = plan_reader(db, reader, schemas, args.dedicated)
+        print(json.dumps(plan, ensure_ascii=False), file=sys.stderr, flush=True)
+        if args.dry_run:
+            db.rollback()
+            return
+        result = grant(db, reader, schemas, dedicated=args.dedicated, adopt=args.adopt_existing)
+        result["write_attempts_denied"] = verify_as_reader(reader, admin_user, schemas)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

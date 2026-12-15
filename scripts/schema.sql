@@ -71,7 +71,6 @@ CREATE TABLE edge (
     CHECK (source_id <> target_id),
     UNIQUE (source_id, relation, target_id)
 );
-CREATE INDEX edge_outgoing ON edge(source_id, relation, target_id);
 CREATE INDEX edge_incoming ON edge(target_id, relation, source_id);
 
 CREATE TRIGGER edge_type_insert BEFORE INSERT ON edge
