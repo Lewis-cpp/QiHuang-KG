@@ -94,6 +94,9 @@ DYNASTY_V1 = {
 NATURE_V1 = {'温': 'warm', '寒': 'cold', '平': 'neutral', '凉': 'cool', '热': 'hot',
              '微寒': 'slightly_cold', '微温': 'slightly_warm', '大寒': 'very_cold'}
 ROUTE_V1 = {'口服': 'Oral', '外用': 'Topical', '注射': 'Injection'}
+DATASET_V1 = {'本草典': 'bencaodian', '本草典开放数据': 'bencaodian', 'TCM-MKG': 'tcm-mkg'}
+REVIEW_V1 = {'已审核': 'editor_reviewed', '编辑已审核': 'editor_reviewed',
+             '待审核': 'needs_review', '草稿': 'draft', '未标注': 'unknown'}
 
 
 def config_dir():

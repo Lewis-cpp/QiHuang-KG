@@ -15,12 +15,15 @@ TARGETS = ('formula', 'herb', 'patent_medicine', 'herbal_piece')
 # Field → target types it applies to (spec §7.1); any other combination is unsupported.
 FIELDS = {
     'name_contains': TARGETS, 'category': ('formula', 'herb'),
+    'dataset': TARGETS, 'review_status': TARGETS,
     'includes_herb': ('formula', 'patent_medicine'), 'excludes_herb': ('formula', 'patent_medicine'),
     'associated_pattern': ('formula',), 'source_dynasty': ('formula',),
     'herb_nature': ('herb',), 'route': ('patent_medicine',),
 }
 LABELS = {
-    'name_contains': '名称包含 {}', 'category': '分类 = {}', 'includes_herb': '包含 {}',
+    'name_contains': '名称包含 {}', 'category': '分类 = {}',
+    'dataset': '来源数据集 = {}', 'review_status': '审核状态 = {}',
+    'includes_herb': '包含 {}',
     'excludes_herb': '来源未记录含有 {}',
     'associated_pattern': '关联证候 = {}', 'source_dynasty': '出处朝代 = {}', 'herb_nature': '药性 = {}',
     'route': '给药途径 = {}',
@@ -29,8 +32,10 @@ HERB_FIELDS = ('includes_herb', 'excludes_herb')
 ENTITY_FIELDS = HERB_FIELDS + ('associated_pattern',)
 HERB_LINKS = {'formula': ('CONTAINS', 'herb'), 'patent_medicine': ('HAS_HERBAL_PIECE', 'herbal_piece')}
 ENUMS = {'herb_nature': (vocab.NATURE_V1, 'nature'), 'route': (vocab.ROUTE_V1, 'Routes_of_administration')}
+COLUMN_ENUMS = {'dataset': (vocab.DATASET_V1, 'dataset_id'), 'review_status': (vocab.REVIEW_V1, 'review_status')}
 RESULT_LIMIT = 50
 COVERAGE_NOTE = '出处朝代覆盖本草典 112 首方剂；证候关联仅覆盖其中 56 首。'
+DATASET_SCOPE_NOTE = '本草典收录经典方剂与中药；TCM-MKG 收录中成药与饮片。'
 EXCLUSION_NOTE = ('无任何组成记录的条目归为成分未知，已从结果中排除。'
                   '其余条目仅表示来源未记录所选药味，不能据此认定实际不含。')
 NOT_CONVERTED = '问题中有部分内容未能转换为条件'
@@ -67,6 +72,8 @@ def stored_value(field, value):
         return vocab.dynasty(value)
     if field in ENUMS:
         return vocab.enum(ENUMS[field][0], value)
+    if field in COLUMN_ENUMS:
+        return vocab.enum(COLUMN_ENUMS[field][0], value)
     return value
 
 
@@ -99,6 +106,8 @@ def label(item):
         shown = '、'.join(stored)
     elif field in ENUMS:
         shown = vocab.chinese(ENUMS[field][0], stored)
+    elif field in COLUMN_ENUMS:
+        shown = vocab.chinese(COLUMN_ENUMS[field][0], stored)
     else:
         shown = item['value']
     return LABELS[field].format(shown)
@@ -146,6 +155,10 @@ def fragment(target_type, item):
                 [sub, sub])
     if field == 'category':
         return 'e.category=%s', [item['stored']]
+    if field == 'dataset':
+        return 'e.dataset_id=%s', [item['stored']]
+    if field == 'review_status':
+        return 'e.review_status=%s', [item['stored']]
     if field in ENTITY_FIELDS:
         clause = 'EXISTS (SELECT 1 FROM edge x WHERE x.source_id=e.id AND x.relation=%s AND x.target_id=%s)'
         return ('NOT ' if field == 'excludes_herb' else '') + clause, [link(field, target_type)[0], item['entity_id']]
@@ -225,6 +238,8 @@ def answer(target_type, conditions, unsupported=(), build_id=None):
     notes = []
     if any(item['field'] in ('source_dynasty', 'associated_pattern') for item in resolved):
         notes.append(COVERAGE_NOTE)
+    if any(item['field'] == 'dataset' for item in resolved):
+        notes.append(DATASET_SCOPE_NOTE)
     if chosen['excludes_herb']:
         notes.append(EXCLUSION_NOTE)
     result['coverage_note'] = ''.join(notes) or None

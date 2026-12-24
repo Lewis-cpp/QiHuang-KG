@@ -92,6 +92,8 @@ class AIWhitelistAndFragmentTests(unittest.TestCase):
         sample_values = {
             "name_contains": "四君子",
             "category": "补益剂",
+            "dataset": "TCM-MKG",
+            "review_status": "已审核",
             "includes_herb": "甘草",
             "excludes_herb": "人参",
             "associated_pattern": "脾气虚证",
@@ -168,6 +170,14 @@ class AIWhitelistAndFragmentTests(unittest.TestCase):
         )
         self.assertTrue(clause_exc.startswith("NOT EXISTS"))
         self.assertEqual(params_exc, ["HAS_HERBAL_PIECE", "tcm-mkg:herbal_piece:CHP00003"])
+
+        clause_ds, params_ds = ai.fragment("formula", {"field": "dataset", "stored": "tcm-mkg"})
+        self.assertEqual(clause_ds, "e.dataset_id=%s")
+        self.assertEqual(params_ds, ["tcm-mkg"])
+
+        clause_rv, params_rv = ai.fragment("formula", {"field": "review_status", "stored": "editor_reviewed"})
+        self.assertEqual(clause_rv, "e.review_status=%s")
+        self.assertEqual(params_rv, ["editor_reviewed"])
 
 
 class AIAnswerAndRouteOfflineTests(unittest.TestCase):
