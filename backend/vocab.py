@@ -55,9 +55,14 @@ QUERY_TEMPLATES = {
 }
 SAMPLE_FORMULA = 'bencaodian:formula:si_jun_zi_tang'
 
+STUDY_SCHEMA = 'qihuang_study'
+STUDY_TAGS = ('配伍心得', '功效记忆', '易混鉴别', '疑难勘误', '其他')
+STUDY_ACTIONS = ('INSERT', 'UPDATE', 'DELETE')
+
 BUILD_ID_PATTERN = r'^[a-f0-9]{64}$'
 SCHEMA_PATTERN = r'^qihuang_[a-f0-9]{24}$'
 EVIDENCE_ID_PATTERN = r'^evidence:[a-f0-9]{64}$'
+NOTE_ID_PATTERN = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 ENTITY_PATTERN = r'^(' + '|'.join(DATASETS) + r'):(' + '|'.join(TYPES) + r'):[A-Za-z0-9_.-]{1,160}$'
 
 # Explicit registry of 503 ServiceError codes (services.ERROR_STATUS holds only non-503 mappings).
@@ -65,6 +70,9 @@ UNAVAILABLE_ERRORS = frozenset({
     'app_not_configured',
     'postgresql_reader_not_configured',
     'vastbase_reader_not_configured',
+    'postgresql_study_not_configured',
+    'vastbase_study_not_configured',
+    'study_not_initialized',
     'neo4j_not_configured',
     'model_not_configured',
     'invalid_app_config',
