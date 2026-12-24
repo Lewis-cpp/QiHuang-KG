@@ -56,12 +56,25 @@ def connection(config, engine="vastbase"):
     return psycopg2.connect(**({"connect_timeout": 10} | settings))
 
 
+def server_version(c):
+    c.execute("SELECT version()")
+    version = c.fetchone()[0]
+    # G100 can report PostgreSQL 9.2.4 to libpq clients.
+    if version.startswith("PostgreSQL "):
+        c.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE "
+                  "pronamespace=(SELECT oid FROM pg_catalog.pg_namespace WHERE nspname='pg_catalog') "
+                  "AND proname='vb_version' AND pronargs=0)")
+        if c.fetchone()[0] is True:
+            c.execute("SELECT pg_catalog.vb_version()")
+            version = c.fetchone()[0]
+    return version
+
+
 def identify(db, engine="vastbase"):
     """The explicit engine must match; development imports never imply Vastbase acceptance."""
     require(engine in ("vastbase", "postgresql"), "Unsupported database engine")
     with db.cursor() as c:
-        c.execute("SELECT version()")
-        version = c.fetchone()[0]
+        version = server_version(c)
         if engine == "vastbase":
             require("vastbase" in version.casefold(), "Server is not identified as Vastbase; import refused")
         else:
@@ -83,7 +96,9 @@ def set_lock_timeout(cursor):
     import psycopg2
     for name, statement in (
             ("lock_timeout", "SET LOCAL lock_timeout = '2s'"),
-            ("lockwait_timeout", "SET LOCAL lockwait_timeout = 2000")):
+            ("lockwait_timeout", "SET LOCAL lockwait_timeout = 2000"),
+            # Managed G100 instances can reserve both lock settings for administrators.
+            ("statement_timeout", "SET LOCAL statement_timeout = 2000")):
         cursor.execute("SAVEPOINT lock_wait_cfg")
         try:
             cursor.execute(statement)

@@ -248,11 +248,11 @@ def flow_checks():
     assert sentence['refs'] == [ren, bai]
     assert sentence['citations'] == list(dict.fromkeys(by_ref[ren] + by_ref[bai])), 'refs map to evidence IDs in order'
     assert body['materials'] == json.loads(json.dumps(b['materials'], ensure_ascii=False))
-    assert (body['model'], body['prompt_version'], body['build_id']) == ('test-model', 'explain_v1', b['build_id'])
+    assert (body['model'], body['prompt_version'], body['build_id']) == ('test-model', 'explain_v2', b['build_id'])
     assert body['usage'] == [{'completion_tokens': 10}]
     call = model.calls[0]
-    assert call['system'] == (ROOT / 'backend/prompts/explain_v1.md').read_text(encoding='utf-8')
-    assert call['log'] == dict(endpoint='explain', prompt_version='explain_v1', question=SI_JUN, attempt=1)
+    assert call['system'] == (ROOT / 'backend/prompts/explain_v2.md').read_text(encoding='utf-8')
+    assert call['log'] == dict(endpoint='explain', prompt_version='explain_v2', question=SI_JUN, attempt=1)
     content = call['content']
     assert content.startswith('<materials>') and content.rstrip().endswith('</materials>')
     assert content.count('</materials>') == 1 and 'evidence:' not in content

@@ -129,7 +129,42 @@ class BackendGovernanceTests(unittest.TestCase):
             with self.assertRaises(services.ServiceError) as ctx:
                 with services.relational():
                     pass
-            self.assertEqual(ctx.exception.code, "postgresql_reader_not_configured")
+            self.assertEqual(ctx.exception.code, real_app["database_engine"] + "_reader_not_configured")
+
+    def test_reject_writable_transaction_before_query(self):
+        with patch.object(services, "_take_idle", return_value=None), patch.object(services.psycopg2, "connect") as connect:
+            db = connect.return_value
+            cursor = db.cursor.return_value.__enter__.return_value
+            cursor.fetchall.return_value = [{"id": services.application()["build_id"], "read_only": "off"}]
+            with self.assertRaises(services.ServiceError) as ctx:
+                with services.relational():
+                    self.fail("writable transaction exposed to caller")
+            self.assertEqual(ctx.exception.code, "database_unavailable")
+            db.close.assert_called_once()
+
+    def test_vastbase_reuses_only_clean_connections_and_reconnects_before_yield(self):
+        settings = dict(services.application(), database_engine="vastbase")
+        params = dict(host="localhost", port=5432, dbname="test", user="reader")
+        timeout = services.psycopg2.OperationalError("timeout expired")
+        first, second = MagicMock(closed=False), MagicMock(closed=False)
+        for db in (first, second):
+            db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+                dict(id=settings["build_id"], read_only="on")]
+        with patch.object(services, "_VASTBASE_IDLE", services.queue.LifoQueue(1)), \
+                patch.object(services, "config", return_value=params), \
+                patch.object(services.psycopg2, "connect", side_effect=[timeout, first, second]) as connect:
+            for _ in range(2):
+                with services.relational(_settings=settings):
+                    pass
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(first.rollback.call_count, 2)
+            first.set_session.side_effect = services.psycopg2.InterfaceError("closed")
+            with self.assertRaises(services.ServiceError):
+                with services.relational(_settings=settings):
+                    raise timeout
+            first.close.assert_called_once()
+            second.close.assert_called_once()
+            self.assertEqual(connect.call_count, 3)
 
     def test_neo4j_driver_reuse_readonly_mode_and_narrow_error_boundary(self):
         fake_driver_a, fake_driver_b = MagicMock(), MagicMock()

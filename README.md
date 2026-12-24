@@ -2,9 +2,9 @@
 
 面向中医药学习者的知识图谱检索与学习系统，提供名称与别名检索、实体详情、来源证据、关系图谱、AI 条件查询和带引用的方剂解释。AI 解释会校验引用、药物角色与剂量；校验失败时降级展示原始材料。
 
-当前使用 PostgreSQL 保存业务数据，Neo4j 提供图谱查询，Vue 前端由 FastAPI 托管。
+业务数据保存在 PostgreSQL 或 Vastbase，Neo4j 提供图谱查询，Vue 前端由 FastAPI 托管。
 数据包含 20,374 个实体、179,502 条关系和 291,308 条证据。
-Vastbase 的导入与连接入口已准备，尚待真实实例验证。
+已在 Vastbase G100 V3.0 Build 9（PG 模式、UTF-8）实机完成全量导入，6 张数据表的行数和内容摘要、两个业务视图的统计及排序后前 100 行均与 PostgreSQL 一致。新安装默认使用 PostgreSQL，运行时以 `config/app.json` 为准。
 
 `main` 保留可运行应用、核心数据、配置示例、评测集、自动化测试与架构治理套件。完整开发设计文档、里程碑验收报告、截图及评测记录保留在 `feat/m7-delivery` 归档分支。
 
@@ -174,10 +174,20 @@ Vastbase 所需驱动（`requirements-vastbase.txt`）已固定哈希在 `requir
 .venv/bin/python scripts/import_vastbase.py --engine vastbase --release var/prepared/BUILD_ID
 ```
 
-导入成功后，将 `config/app.json` 的 `database_engine` 改为 `vastbase`，
-并使用导入报告中的 `schema` 和 `build_id`，
-再运行 `setup_reader.py --engine vastbase`、`project_graph.py` 并重启后端。
-真实 Vastbase 兼容性与性能仍需在目标实例上验证，PostgreSQL 结果不能代替。
+仅导入和校验时只需 `config/vastbase.json`，无需切换应用。导入报告默认保存在 `var/vastbase-report.json`。
+G100 可能通过 `version()` 返回 PostgreSQL 兼容版本，脚本会检查 `pg_catalog.vb_version()`。若实例限制设置锁超时，脚本使用 2 秒语句超时限制视图替换。
+
+切换应用前，先用导入报告中的 schema 运行 `scripts/setup_reader.py --engine vastbase --schema SCHEMA --dry-run` 检查授权计划。共享实例没有建角色权限时，请管理员配置独立只读账号。确认授权后再将 `config/app.json` 的 `database_engine` 改为 `vastbase`，填入报告中的 `schema` 和 `build_id`，核对 Neo4j 投影批次并重启后端。
+
+本次课程环境使用组账号连接 Vastbase。应用强制开启只读事务并检查 `transaction_read_only`，写操作实测返回 `25006`。组账号本身仍有写权限，独立只读角色测试要求的 `42501` 尚未满足。学校实例不支持 TLS，请勿将服务对外开放或传输私密数据。
+
+本机保留了同批次的 PostgreSQL 回退配置。可以另开进程核验回退服务，无需修改正在运行的主服务。
+
+```sh
+QIHUANG_CONFIG_DIR="$PWD/var/postgres-fallback" .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8001
+```
+
+`var/postgres-fallback` 为本机私有目录，不随仓库分发。需要永久回退时，确认两库批次一致后，用该目录的 `app.json` 替换 `config/app.json` 并重启。
 
 ## 常见问题
 
