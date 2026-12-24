@@ -108,6 +108,72 @@ def verify_objects(cursor):
     return dict(tables=tables, routines=routines, triggers=triggers)
 
 
+VASTBASE_PROC_SQL = """
+CREATE OR REPLACE PROCEDURE qihuang_study.sp_save_study_note(
+    p_op VARCHAR(10),
+    p_id VARCHAR(36),
+    p_expected_version INTEGER,
+    p_entity_id VARCHAR(200),
+    p_entity_label TEXT,
+    p_entity_type VARCHAR(40),
+    p_related_entity_id VARCHAR(200),
+    p_title VARCHAR(120),
+    p_tag VARCHAR(40),
+    p_content TEXT
+)
+AS
+DECLARE
+    v_current_version INTEGER;
+BEGIN
+    IF p_op = 'INSERT' THEN
+        INSERT INTO qihuang_study.study_note (
+            id, entity_id, entity_label, entity_type, related_entity_id,
+            title, tag, content, version, created_at, updated_at
+        ) VALUES (
+            p_id, p_entity_id, p_entity_label, p_entity_type, p_related_entity_id,
+            p_title, p_tag, p_content, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        );
+    ELSIF p_op = 'UPDATE' THEN
+        SELECT version INTO v_current_version
+        FROM qihuang_study.study_note
+        WHERE id = p_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'study note not found: %', p_id USING ERRCODE = 'P0002';
+        END IF;
+
+        IF v_current_version <> p_expected_version THEN
+            RAISE EXCEPTION 'study note version conflict: expected %, got %', p_expected_version, v_current_version
+                USING ERRCODE = 'P0001';
+        END IF;
+
+        UPDATE qihuang_study.study_note
+        SET entity_id = p_entity_id,
+            entity_label = p_entity_label,
+            entity_type = p_entity_type,
+            related_entity_id = p_related_entity_id,
+            title = p_title,
+            tag = p_tag,
+            content = p_content
+        WHERE id = p_id;
+    ELSE
+        RAISE EXCEPTION 'unsupported study operation: %', p_op USING ERRCODE = '22023';
+    END IF;
+END;
+"""
+
+
+def render_ddl(ddl_text: str, engine: str) -> str:
+    """Adapt procedure header syntax for Vastbase G100 / openGauss while keeping PostgreSQL DDL untouched."""
+    if engine != "vastbase":
+        return ddl_text
+    marker = "CREATE OR REPLACE PROCEDURE qihuang_study.sp_save_study_note("
+    idx = ddl_text.find(marker)
+    require(idx >= 0, "sp_save_study_note missing from study_ddl.sql")
+    return ddl_text[:idx] + VASTBASE_PROC_SQL.strip() + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("postgresql", "vastbase"), required=True,
@@ -135,12 +201,12 @@ def main(argv=None):
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
 
-    with closing(connection(args.engine)) as db:
+    with closing(connection(admin_cfg_path, args.engine)) as db:
         with db.cursor() as c:
             c.execute("SELECT current_user, current_database()")
             admin_user, dbname = c.fetchone()
             c.execute("SET LOCAL TIME ZONE 'UTC'")
-            c.execute(ddl_text)
+            c.execute(render_ddl(ddl_text, args.engine))
             if writer and writer["user"] != admin_user:
                 require(writer["dbname"] == dbname, "Study writer config targets a different database")
                 apply_grants(c, writer["user"], dbname)

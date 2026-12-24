@@ -487,6 +487,11 @@ class StudyScriptsOfflineTests(unittest.TestCase):
         ):
             self.assertIn(token, ddl)
 
+        vb_ddl = setup_study.render_ddl(ddl, "vastbase")
+        self.assertIn("AS\nDECLARE", vb_ddl)
+        self.assertNotIn("LANGUAGE plpgsql\nSET search_path = qihuang_study, pg_catalog\nAS $$", vb_ddl.split("sp_save_study_note")[1])
+        self.assertEqual(setup_study.render_ddl(ddl, "postgresql"), ddl)
+
 
 if __name__ == "__main__":
     unittest.main()
