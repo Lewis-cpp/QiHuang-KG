@@ -214,3 +214,16 @@ QIHUANG_CONFIG_DIR="$PWD/var/postgres-fallback" .venv/bin/python -m uvicorn back
 ### 浏览器回归
 
 在本机已启动课设服务、安装 Edge 且 Node.js 能加载 Playwright 的环境运行 `node tests/browser_regression.cjs 8000`。该脚本检查来源浏览、拼音与繁简、未配置模型时的交互、本地配伍查询、详情返回位置、慢速筛选下的路径叠加、证据折叠和手机宽度。模型错误由测试模拟。截图保存在忽略目录 `var/browser-tests/`。
+
+## 学习笔记与知识标注（M8）
+
+M8 在独立模式 `qihuang_study` 中提供共享学习笔记工作区（`/notes` 与 `/api/v1/study/*`），核心只读库和发布批次 `build_id` 保持不变。通过 `sp_save_study_note` 存储过程与 `trg_study_note_touch` / `trg_study_note_audit` 触发器维护乐观锁版本与追加式审计，并将笔记副本同步至 Neo4j 实现一跳关联笔记发现。
+
+复制 `config/postgresql_study.example.json` 或 `config/vastbase_study.example.json` 为去掉 `.example` 的私有配置后，按引擎初始化学习模式并核对学习子图：
+
+```sh
+.venv/bin/python scripts/setup_study.py --engine vastbase --dry-run
+.venv/bin/python scripts/setup_study.py --engine vastbase
+.venv/bin/python scripts/sync_study_graph.py
+.venv/bin/python scripts/sync_study_graph.py --apply
+```

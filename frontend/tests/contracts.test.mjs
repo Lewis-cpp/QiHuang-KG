@@ -179,6 +179,42 @@ test('EA-03: api/types.ts interfaces, nullability, and literal unions match back
       keys: ['status', 'entity_id', 'sections', 'insufficient', 'materials', 'failure', 'attempts', 'model', 'prompt_version', 'usage', 'build_id'],
       nullable: ['failure', 'model'],
     },
+    StudyNote: {
+      keys: ['id', 'entity_id', 'entity_label', 'entity_type', 'related_entity_id', 'title', 'tag', 'content', 'version', 'created_at', 'updated_at'],
+      nullable: ['related_entity_id'],
+    },
+    StudyTagSummary: {
+      keys: ['tag', 'note_count', 'last_updated_at'],
+      nullable: ['last_updated_at'],
+    },
+    StudyNotesPage: {
+      keys: ['items', 'total', 'page', 'page_size', 'tag_summary', 'build_id'],
+      nullable: [],
+    },
+    StudySaveResult: {
+      keys: ['note', 'graph_synced', 'build_id'],
+      nullable: [],
+    },
+    StudyDeleteResult: {
+      keys: ['deleted_id', 'graph_synced', 'build_id'],
+      nullable: [],
+    },
+    StudyAuditItem: {
+      keys: ['audit_id', 'note_id', 'entity_id', 'action', 'old_title', 'new_title', 'changed_at'],
+      nullable: ['old_title', 'new_title'],
+    },
+    StudyAuditPage: {
+      keys: ['items', 'build_id'],
+      nullable: [],
+    },
+    StudyRelatedItem: {
+      keys: ['note', 'relation', 'source_id'],
+      nullable: [],
+    },
+    StudyRelatedPage: {
+      keys: ['items', 'build_id'],
+      nullable: [],
+    },
   }
 
   for (const [ifaceName, spec] of Object.entries(EXPECTED_SCHEMAS)) {
