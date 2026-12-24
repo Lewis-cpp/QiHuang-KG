@@ -111,8 +111,7 @@ def check_sql(release, manifest):
     schema = "qihuang_" + manifest["build_id"][:24]
     with closing(psycopg2.connect(os.environ["QIHUANG_TEST_DSN"])) as db:
         with db.cursor() as c:
-            c.execute("SELECT version()")
-            version = c.fetchone()[0]
+            version = import_vastbase.server_version(c)
         db.rollback()
         if "vastbase" not in version.casefold():
             expect_failure(lambda: import_vastbase.identify(db), "not identified as Vastbase")

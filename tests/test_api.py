@@ -716,8 +716,8 @@ def graph_order_checks():
                   "SELECT target_id FROM edge) x GROUP BY id) "
                   "SELECT id FROM (SELECT e.id, e.type, row_number() OVER (PARTITION BY e.type ORDER BY "
                   "coalesce(d.n, 0) DESC, e.id) AS busy, row_number() OVER (PARTITION BY e.type ORDER BY md5(e.id)) "
-                  "AS sample FROM entity e LEFT JOIN degree d ON d.id=e.id) t "
-                  "WHERE busy <= 3 OR sample <= 15 ORDER BY type, id")
+                  "AS sample_rank FROM entity e LEFT JOIN degree d ON d.id=e.id) t "
+                  "WHERE busy <= 3 OR sample_rank <= 15 ORDER BY type, id")
         centers = [r['id'] for r in c.fetchall()]
     for center in centers:
         graph_consistent(ok('/graph', center=center))

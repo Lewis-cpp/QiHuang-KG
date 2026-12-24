@@ -96,7 +96,8 @@ def query_checks():
                      "JOIN entity s ON s.id=e.source_id WHERE e.relation='CITED_IN' AND s.type='formula'")
         herbs = rows("SELECT id, attributes_json FROM entity WHERE type='herb'")
         medicines = rows("SELECT id, attributes_json FROM entity WHERE type='patent_medicine'")
-        pieces = {(r['source_id'], r['target_id']) for r in rows("SELECT source_id, target_id FROM edge WHERE relation='HAS_HERBAL_PIECE'")}
+        with_piece = {r['source_id'] for r in rows(
+            "SELECT source_id FROM edge WHERE relation='HAS_HERBAL_PIECE' AND target_id='tcm-mkg:herbal_piece:CHP00003'")}
     gan_cao = 'bencaodian:herb:gan_cao'
     expected = {f['id'] for f in formulas if f['category'] == '补益剂' and (f['id'], gan_cao) in contains}
     assert len(expected) == 7 and ids(ai.answer('formula', [cond('category', '补益剂'), cond('includes_herb', '甘草')])) == expected
@@ -116,7 +117,6 @@ def query_checks():
     assert result['results']['total'] == len(injection) == 109 and ids_subset(result, injection)
     oral = ai.answer('patent_medicine', [cond('route', 'oral')])
     assert oral['results']['total'] == 7968 and len(oral['results']['items']) == ai.RESULT_LIMIT
-    with_piece = {m for m, p in pieces if p == 'tcm-mkg:herbal_piece:CHP00003'}
     assert ids(ai.answer('patent_medicine', [cond('includes_herb', '阿魏')])) == with_piece
     result = ai.answer('formula', [cond('name_contains', '四君子')])
     assert services.SAMPLE_FORMULA in ids(result) and result['coverage_note'] is None

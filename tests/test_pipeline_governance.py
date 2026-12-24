@@ -271,6 +271,12 @@ class PipelineGovernanceTests(unittest.TestCase):
         self.assertIn("ROLLBACK TO SAVEPOINT lock_wait_cfg", calls)
         self.assertIn("SET LOCAL lockwait_timeout = 2000", calls)
 
+        class ManagedCursor:
+            def execute(self, stmt):
+                if stmt.startswith("SET LOCAL lock"):
+                    raise psycopg2.ProgrammingError("permission denied")
+        self.assertEqual(import_vastbase.set_lock_timeout(ManagedCursor()), "statement_timeout")
+
         class BrokenCursor:
             def execute(self, stmt):
                 if stmt.startswith("SET LOCAL"):

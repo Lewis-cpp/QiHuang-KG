@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import queue
 import re
 import threading
 from contextlib import contextmanager
@@ -63,32 +64,74 @@ def selected(build_id):
     return settings
 
 
+_VASTBASE_IDLE = queue.LifoQueue(maxsize=5)
+
+
+def _take_idle(params):
+    try:
+        previous, db = _VASTBASE_IDLE.get_nowait()
+    except queue.Empty:
+        return None
+    if previous == params and not db.closed:
+        return db
+    db.close()
+    return None
+
+
+def _begin_read(db, settings):
+    db.set_session(readonly=True, isolation_level="REPEATABLE READ")
+    with db.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute(sql.SQL(
+            "SET LOCAL search_path TO {}, pg_catalog; SET LOCAL statement_timeout='3000ms'; "
+            "SELECT id, current_setting('transaction_read_only') AS read_only FROM build"
+        ).format(sql.Identifier(settings["schema"])))
+        rows = cursor.fetchall()
+        if len(rows) != 1 or rows[0]["id"] != settings["build_id"]:
+            raise ServiceError("build_mismatch", "关系数据库版本与应用配置不一致")
+        if rows[0]["read_only"] != "on":
+            raise ServiceError("database_unavailable", "数据库未启用只读事务")
+
+
 @contextmanager
 def relational(build_id=None, *, _settings=None):
     settings = _settings or selected(build_id)
-    # The application uses the read-only role; the import account is reserved for scripts.
+    # Enforce read-only transactions even when a managed database supplies only one role.
     reader_name = settings["database_engine"] + "_reader"
     raw = config(reader_name)
     if not {"host", "port", "dbname", "user"} <= raw.keys() or raw.keys() - set(CONNECT_KEYS):
         raise ServiceError(f"{reader_name}_not_configured", f"{reader_name} 配置缺失或格式不正确")
     params = {**raw, "connect_timeout": 3}
-    # shortcut: one connection per request; add a pool when measured concurrency requires it.
+    remote = settings["database_engine"] == "vastbase"
+    db = _take_idle(params) if remote else None
     try:
-        db = psycopg2.connect(**params)
-        try:
-            db.set_session(readonly=True, isolation_level="REPEATABLE READ")
-            with db.cursor(cursor_factory=RealDictCursor) as cursor:
-                cursor.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(settings["schema"])))
-                cursor.execute("SET LOCAL statement_timeout='3000ms'")
-                cursor.execute("SELECT id FROM build")
-                rows = cursor.fetchall()
-                if len(rows) != 1 or rows[0]["id"] != settings["build_id"]:
-                    raise ServiceError("build_mismatch", "关系数据库版本与应用配置不一致")
-                yield cursor
-        finally:
-            db.close()
+        for attempt in range(2):
+            reused = db is not None
+            try:
+                if db is None:
+                    db = psycopg2.connect(**params)
+                _begin_read(db, settings)
+                break
+            except (psycopg2.OperationalError, psycopg2.InterfaceError) as error:
+                if not remote or attempt or error.pgcode or not (reused or "timeout" in str(error).lower()):
+                    raise
+                if db is not None:
+                    db.close()
+                    db = None
+        # Never replay a query once the caller has received its cursor.
+        with db.cursor(cursor_factory=RealDictCursor) as cursor:
+            yield cursor
+        if remote:
+            try:
+                db.rollback()
+                _VASTBASE_IDLE.put_nowait((params, db))
+                db = None
+            except (queue.Full, psycopg2.Error):
+                pass
     except psycopg2.Error:
         raise ServiceError("database_unavailable", "关系数据库暂时不可用") from None
+    finally:
+        if db is not None:
+            db.close()
 
 
 _NEO4J_LOCK = threading.Lock()
@@ -160,7 +203,10 @@ def graph(readonly=False):
 def database_health():
     settings = selected(None)
     with relational(_settings=settings) as c:
-        c.execute("SELECT version() AS version")
+        if settings["database_engine"] == "vastbase":
+            c.execute("SELECT pg_catalog.vb_version() AS version")
+        else:
+            c.execute("SELECT version() AS version")
         version = c.fetchone()["version"]
         c.execute("SELECT id FROM build")
         build = c.fetchone()["id"]

@@ -8,7 +8,7 @@ import unicodedata
 ROOT = Path(__file__).resolve().parents[1]
 CONNECT_KEYS = (
     'host', 'port', 'dbname', 'user', 'password', 'connect_timeout',
-    'sslmode', 'sslrootcert', 'sslcert', 'sslkey',
+    'require_auth', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey',
 )
 DATASETS = ('bencaodian', 'tcm-mkg')
 TYPES = (

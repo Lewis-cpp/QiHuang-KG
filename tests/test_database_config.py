@@ -79,6 +79,9 @@ def main():
                 assert "not identified as Vastbase" in str(error)
             else:
                 raise AssertionError("PostgreSQL passed the Vastbase identity gate")
+
+            cursor.fetchone.side_effect = [("PostgreSQL 9.2.4",), (True,), ("Vastbase G100",), ("PG",), ("UTF8",)]
+            assert import_vastbase.identify(db)["version"] == "Vastbase G100"
     with patch.dict(os.environ, {"QIHUANG_CONFIG_DIR": ""}), tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
         with patch.object(setup_postgres, "ROOT", base), patch.object(setup_services, "ROOT", base), redirect_stdout(StringIO()):

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend import model_client, queries, services, vocab
 
-EXPLAIN_PROMPT = 'explain_v1'
+EXPLAIN_PROMPT = 'explain_v2'
 EXPLAIN_SYSTEM = (Path(__file__).parent / 'prompts' / f'{EXPLAIN_PROMPT}.md').read_text(encoding='utf-8')
 HEADINGS = ('组成与配伍', '功用与主治', '出处', '说明')
 MAX_SECTIONS = 4
