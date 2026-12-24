@@ -255,3 +255,74 @@ export interface AIExplanation {
   usage: ({ prompt_tokens?: number; completion_tokens?: number } | null)[]
   build_id: string
 }
+
+export type StudyTag = '配伍心得' | '功效记忆' | '易混鉴别' | '疑难勘误' | '其他'
+
+export type StudyAction = 'INSERT' | 'UPDATE' | 'DELETE'
+
+export interface StudyNote {
+  id: string
+  entity_id: string
+  entity_label: string
+  entity_type: EntityType
+  related_entity_id: string | null
+  title: string
+  tag: StudyTag
+  content: string
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface StudyTagSummary {
+  tag: StudyTag
+  note_count: number
+  last_updated_at: string | null
+}
+
+export interface StudyNotesPage {
+  items: StudyNote[]
+  total: number
+  page: number
+  page_size: number
+  tag_summary: StudyTagSummary[]
+  build_id: string
+}
+
+export interface StudySaveResult {
+  note: StudyNote
+  graph_synced: boolean
+  build_id: string
+}
+
+export interface StudyDeleteResult {
+  deleted_id: string
+  graph_synced: boolean
+  build_id: string
+}
+
+export interface StudyAuditItem {
+  audit_id: number
+  note_id: string
+  entity_id: string
+  action: StudyAction
+  old_title: string | null
+  new_title: string | null
+  changed_at: string
+}
+
+export interface StudyAuditPage {
+  items: StudyAuditItem[]
+  build_id: string
+}
+
+export interface StudyRelatedItem {
+  note: StudyNote
+  relation: RelationType
+  source_id: string
+}
+
+export interface StudyRelatedPage {
+  items: StudyRelatedItem[]
+  build_id: string
+}
