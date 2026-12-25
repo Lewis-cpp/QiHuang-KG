@@ -44,7 +44,8 @@ BACKEND_ALLOWED_IMPORTS: dict[str, set[str]] = {
     "graph": {"vocab", "services", "queries"},
     "ai": {"vocab", "services", "queries", "model_client"},
     "explain": {"vocab", "services", "queries", "model_client"},
-    "app": {"vocab", "schemas", "services", "model_client", "queries", "graph", "ai", "explain"},
+    "study": {"vocab", "services", "queries", "graph"},
+    "app": {"vocab", "schemas", "services", "model_client", "queries", "graph", "ai", "explain", "study"},
 }
 
 # Third-party top-level packages allowed per backend module (`vocab` must stay pure stdlib).
@@ -58,6 +59,7 @@ BACKEND_ALLOWED_THIRD_PARTY: dict[str, set[str]] = {
     "graph": set(),
     "ai": {"pydantic"},
     "explain": {"pydantic"},
+    "study": set(),
     "app": {"fastapi", "starlette"},
 }
 
@@ -80,8 +82,10 @@ DYNAMIC_CONFIG_ERRORS = {
     "app_not_configured",
     "postgresql_not_configured",
     "postgresql_reader_not_configured",
+    "postgresql_study_not_configured",
     "vastbase_not_configured",
     "vastbase_reader_not_configured",
+    "vastbase_study_not_configured",
     "neo4j_not_configured",
     "model_not_configured",
 }
@@ -455,10 +459,11 @@ class ArchitectureGateTests(unittest.TestCase):
             if not path.startswith("/api/v1/"):
                 continue
             for method, operation in methods.items():
-                schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+                success_code = "201" if "201" in operation["responses"] else "200"
+                schema = operation["responses"][success_code]["content"]["application/json"]["schema"]
                 self.assertTrue(
                     "$ref" in schema or "anyOf" in schema,
-                    f"EA-03 violation: {method.upper()} {path} 200 schema is untyped: {schema}",
+                    f"EA-03 violation: {method.upper()} {path} {success_code} schema is untyped: {schema}",
                 )
                 for param in operation.get("parameters", []):
                     desc = param.get("description", "")
@@ -509,7 +514,9 @@ class ArchitectureGateTests(unittest.TestCase):
     def test_ea04_sql_portability_and_parameterization(self):
         sql_files = list(SCRIPTS_DIR.glob("schema*.sql"))
         self.assertEqual(len(sql_files), 3)
-        for path in sql_files:
+        study_ddl = SCRIPTS_DIR / "study_ddl.sql"
+        self.assertTrue(study_ddl.is_file(), "M8 study_ddl.sql must exist and pass portability scan")
+        for path in (*sql_files, study_ddl):
             content = path.read_text(encoding="utf-8")
             for regex, label in FORBIDDEN_SQL_PATTERNS:
                 self.assertIsNone(regex.search(content), f"Non-portable SQL ({label}) in {path.name}")
@@ -602,7 +609,10 @@ class ArchitectureGateTests(unittest.TestCase):
     def test_ea04_config_dir_isolation_in_runtime_scripts(self):
         # Runtime/DB scripts and backend modules must honor QIHUANG_CONFIG_DIR rather than hardcoding `ROOT / "config/..."`.
         targets = [
-            *(SCRIPTS_DIR / name for name in ("import_vastbase.py", "setup_reader.py", "project_graph.py", "verify_environment.py")),
+            *(SCRIPTS_DIR / name for name in (
+                "import_vastbase.py", "setup_reader.py", "setup_study.py",
+                "project_graph.py", "sync_study_graph.py", "verify_environment.py",
+            )),
             *sorted(BACKEND_DIR.glob("*.py")),
         ]
         for path in targets:

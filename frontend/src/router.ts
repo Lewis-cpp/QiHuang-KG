@@ -6,6 +6,7 @@ import EvidenceView from './views/EvidenceView.vue'
 import DatasetsView from './views/DatasetsView.vue'
 import StatsView from './views/StatsView.vue'
 import AIQueryView from './views/AIQueryView.vue'
+import StudyNotesView from './views/StudyNotesView.vue'
 import NotFoundView from './views/NotFoundView.vue'
 
 const router = createRouter({
@@ -19,6 +20,7 @@ const router = createRouter({
     { path: '/datasets', component: DatasetsView },
     { path: '/stats', component: StatsView },
     { path: '/ai', component: AIQueryView },
+    { path: '/notes', component: StudyNotesView },
     { path: '/:pathMatch(.*)*', component: NotFoundView },
   ],
   scrollBehavior(to, from, saved) {

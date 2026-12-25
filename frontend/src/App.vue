@@ -53,6 +53,9 @@ function reloadBatch() {
           <RouterLink to="/ai" active-class="active">
             <svg viewBox="0 0 24 24"><path d="M10 3c0 6 3 9 9 9-6 0-9 3-9 9 0-6-3-9-9-9 6 0 9-3 9-9ZM19 2v6m-3-3h6"/></svg>AI 条件查询
           </RouterLink>
+          <RouterLink to="/notes" active-class="active">
+            <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h6"/></svg>学习笔记
+          </RouterLink>
           <RouterLink to="/datasets" active-class="active">
             <svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5q-6-2-10 1v15"/></svg>数据来源
           </RouterLink>

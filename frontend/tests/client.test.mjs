@@ -105,6 +105,21 @@ test('post sends JSON with the pinned batch in the body and keeps model error co
   assert.deepEqual(JSON.parse(sent[1].init.body), { question: 'x', build_id: BUILD_A })
 })
 
+test('put and del attach pinned build_id in body and query respectively', async () => {
+  client.rememberBuild(BUILD_A)
+  const sent = []
+  mock.method(globalThis, 'fetch', async (url, init) => {
+    sent.push({ url, init })
+    return Response.json({ build_id: BUILD_A, ok: true })
+  })
+  await client.put('/study/notes/11111111-1111-4111-8111-111111111111', { title: 't', version: 1 })
+  await client.del('/study/notes/11111111-1111-4111-8111-111111111111', { version: 2 })
+  assert.equal(sent[0].init.method, 'PUT')
+  assert.deepEqual(JSON.parse(sent[0].init.body), { title: 't', version: 1, build_id: BUILD_A })
+  assert.equal(sent[1].init.method, 'DELETE')
+  assert.equal(sent[1].url, `/api/v1/study/notes/11111111-1111-4111-8111-111111111111?version=2&build_id=${BUILD_A}`)
+})
+
 test('parameterized useLoader forwards arguments, aborts superseded calls, and ignores stale results', async () => {
   const calls = []
   const loader = client.useLoader((signal, id) => new Promise((resolve, reject) => {

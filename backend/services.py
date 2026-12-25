@@ -23,9 +23,9 @@ CONNECT_KEYS = vocab.CONNECT_KEYS
 config_dir = vocab.config_dir
 ERROR_STATUS = {
     "origin_denied": 403,
-    "entity_not_found": 404, "evidence_not_found": 404, "not_found": 404,
+    "entity_not_found": 404, "evidence_not_found": 404, "note_not_found": 404, "not_found": 404,
     "method_not_allowed": 405,
-    "snapshot_changed": 409, "invalid_query": 422, "invalid_type": 422,
+    "snapshot_changed": 409, "note_conflict": 409, "invalid_query": 422, "invalid_type": 422,
     "unsupported_entity_type": 422, "evidence_pointer_invalid": 500, "internal_error": 500,
     "model_http_error": 502, "model_invalid_response": 502, "model_incomplete": 502,
 }
@@ -129,6 +129,65 @@ def relational(build_id=None, *, _settings=None):
                 pass
     except psycopg2.Error:
         raise ServiceError("database_unavailable", "关系数据库暂时不可用") from None
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _study_error(error):
+    """Map PostgreSQL/Vastbase SQLSTATE codes in qihuang_study to M8 API ServiceError codes."""
+    code = getattr(error, "pgcode", None)
+    if code in ("3F000", "42P01", "42883"):
+        return ServiceError("study_not_initialized", "学习笔记库尚未初始化，请先运行初始化脚本")
+    if code == "P0002":
+        return ServiceError("note_not_found", "该学习笔记不存在或已被删除")
+    if code == "P0001":
+        return ServiceError("note_conflict", "笔记已被其他操作修改，请重新加载最新版本")
+    if code in ("22023", "23514", "22001"):
+        return ServiceError("invalid_query", "学习笔记字段内容或长度不符合要求")
+    return ServiceError("database_unavailable", "学习笔记数据库暂时不可用")
+
+
+@contextmanager
+def study_relational(build_id=None, *, _settings=None):
+    """Dedicated read-write connection for qihuang_study; never falls back to core admin credentials."""
+    settings = _settings or selected(build_id)
+    study_name = settings["database_engine"] + "_study"
+    raw = config(study_name)
+    if not {"host", "port", "dbname", "user"} <= raw.keys() or raw.keys() - set(CONNECT_KEYS):
+        raise ServiceError(f"{study_name}_not_configured", f"{study_name} 配置缺失或格式不正确")
+    params = {**raw, "connect_timeout": 3}
+    db = None
+    try:
+        db = psycopg2.connect(**params)
+        db.set_session(readonly=False, isolation_level="READ COMMITTED", autocommit=False)
+        with db.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(vocab.STUDY_SCHEMA)))
+            cursor.execute("SET LOCAL statement_timeout='3000ms'")
+            cursor.execute("SET LOCAL TIME ZONE 'UTC'")
+            yield cursor
+        db.commit()
+    except ServiceError:
+        if db is not None:
+            try:
+                db.rollback()
+            except psycopg2.Error:
+                pass
+        raise
+    except psycopg2.Error as error:
+        if db is not None:
+            try:
+                db.rollback()
+            except psycopg2.Error:
+                pass
+        raise _study_error(error) from None
+    except Exception:
+        if db is not None:
+            try:
+                db.rollback()
+            except psycopg2.Error:
+                pass
+        raise
     finally:
         if db is not None:
             db.close()

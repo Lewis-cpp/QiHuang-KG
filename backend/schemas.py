@@ -397,3 +397,94 @@ class AIExplainResult(BaseModel):
     prompt_version: str
     usage: list[dict[str, Any] | None]
     build_id: str
+
+
+StudyTag = Literal[vocab.STUDY_TAGS]
+StudyAction = Literal[vocab.STUDY_ACTIONS]
+
+
+class StudyNoteCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    build_id: Annotated[str, StringConstraints(pattern=vocab.BUILD_ID_PATTERN)]
+    entity_id: Annotated[str, StringConstraints(pattern=ENTITY_PATTERN)]
+    related_entity_id: Annotated[str, StringConstraints(pattern=ENTITY_PATTERN)] | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    tag: StudyTag
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+
+    @model_validator(mode='after')
+    def check_distinct_entities(self):
+        if self.related_entity_id is not None and self.related_entity_id == self.entity_id:
+            raise ValueError('对比实体不能与主实体相同')
+        return self
+
+
+class StudyNoteUpdate(StudyNoteCreate):
+    version: int = Field(ge=1)
+
+
+class StudyNote(BaseModel):
+    id: str
+    entity_id: str
+    entity_label: str
+    entity_type: str
+    related_entity_id: str | None
+    title: str
+    tag: StudyTag
+    content: str
+    version: int
+    created_at: str
+    updated_at: str
+
+
+class StudyTagSummary(BaseModel):
+    tag: StudyTag
+    note_count: int
+    last_updated_at: str | None
+
+
+class StudyNotesPage(BaseModel):
+    items: list[StudyNote]
+    total: int
+    page: int
+    page_size: int
+    tag_summary: list[StudyTagSummary]
+    build_id: str
+
+
+class StudySaveResult(BaseModel):
+    note: StudyNote
+    graph_synced: bool
+    build_id: str
+
+
+class StudyDeleteResult(BaseModel):
+    deleted_id: str
+    graph_synced: bool
+    build_id: str
+
+
+class StudyAuditItem(BaseModel):
+    audit_id: int
+    note_id: str
+    entity_id: str
+    action: StudyAction
+    old_title: str | None
+    new_title: str | None
+    changed_at: str
+
+
+class StudyAuditPage(BaseModel):
+    items: list[StudyAuditItem]
+    build_id: str
+
+
+class StudyRelatedItem(BaseModel):
+    note: StudyNote
+    relation: str
+    source_id: str
+
+
+class StudyRelatedPage(BaseModel):
+    items: list[StudyRelatedItem]
+    build_id: str

@@ -53,13 +53,37 @@ export async function get<T>(path: string, params: Params = {}, options: Options
   return send<T>(`/api/v1${path}${query ? `?${query}` : ''}`, { signal, headers: { Accept: 'application/json' } }, acceptStatus)
 }
 
-// POST bodies carry build_id like query parameters do (AI endpoints).
+// POST bodies carry build_id like query parameters do (AI and Study write endpoints).
 export async function post<T>(path: string, body: Record<string, unknown>, options: Options = {}): Promise<T> {
   const { signal, pinBuild = true, acceptStatus = [] } = options
   const build = pinBuild ? storedBuild() : null
   return send<T>(`/api/v1${path}`, {
     method: 'POST', signal, body: JSON.stringify(build ? { ...body, build_id: build } : body),
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+  }, acceptStatus)
+}
+
+export async function put<T>(path: string, body: Record<string, unknown>, options: Options = {}): Promise<T> {
+  const { signal, pinBuild = true, acceptStatus = [] } = options
+  const build = pinBuild ? storedBuild() : null
+  return send<T>(`/api/v1${path}`, {
+    method: 'PUT', signal, body: JSON.stringify(build ? { ...body, build_id: build } : body),
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+  }, acceptStatus)
+}
+
+export async function del<T>(path: string, params: Params = {}, options: Options = {}): Promise<T> {
+  const { signal, pinBuild = true, acceptStatus = [] } = options
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) value.forEach(item => search.append(key, item))
+    else if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  }
+  const build = pinBuild ? storedBuild() : null
+  if (build) search.set('build_id', build)
+  const query = search.toString()
+  return send<T>(`/api/v1${path}${query ? `?${query}` : ''}`, {
+    method: 'DELETE', signal, headers: { Accept: 'application/json' },
   }, acceptStatus)
 }
 

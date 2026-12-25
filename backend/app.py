@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from backend import ai, explain, graph, model_client, queries, schemas, services, vocab
+from backend import ai, explain, graph, model_client, queries, schemas, services, study, vocab
 
 app = FastAPI(title="QiHuang-KG", version="0.3.0", description="中医药知识检索与学习 · 详情、来源证据与图谱",
               responses={status: {"model": schemas.ErrorResponse} for status in (403, 404, 405, 409, 422, 500, 502, 503)})
@@ -44,8 +44,10 @@ def http_error(request, error):
 
 @app.middleware("http")
 async def unexpected_errors(request, call_next):
-    # Browser requests for model-backed endpoints must originate from this local UI.
-    if request.method == "POST" and request.url.path.startswith("/api/v1/ai/"):
+    # Browser requests for model-backed endpoints and study write endpoints must originate from this local UI.
+    is_ai_write = request.method == "POST" and request.url.path.startswith("/api/v1/ai/")
+    is_study_write = request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/v1/study/")
+    if is_ai_write or is_study_write:
         origin = request.headers.get("origin")
         allowed = {"localhost", "127.0.0.1", "::1", "testserver"}
         try:
@@ -55,7 +57,7 @@ async def unexpected_errors(request, call_next):
         except ValueError:
             local = same_origin = False
         if not local or not same_origin or request.headers.get("sec-fetch-site") == "cross-site":
-            return service_error(request, services.ServiceError("origin_denied", "请从本机项目页面发起查询"))
+            return service_error(request, services.ServiceError("origin_denied", "请从本机项目页面发起请求"))
     try:
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -77,8 +79,11 @@ async def unexpected_errors(request, call_next):
 ENTITY_PATTERN = vocab.ENTITY_PATTERN  # one definition guards path parameters and AI request bodies alike
 EntityID = Annotated[str, PathParam(pattern=ENTITY_PATTERN, description="来源:实体类型:键")]
 EvidenceID = Annotated[str, PathParam(pattern=vocab.EVIDENCE_ID_PATTERN, description="证据的稳定 ID")]
+NoteID = Annotated[str, PathParam(pattern=vocab.NOTE_ID_PATTERN, description="学习笔记的 UUID")]
 BuildID = Annotated[str | None, Query(pattern=vocab.BUILD_ID_PATTERN, description="可选发布批次，不一致时返回 409")]
+RequiredBuildID = Annotated[str, Query(pattern=vocab.BUILD_ID_PATTERN, description="当前发布批次，不一致时返回 409")]
 Limit = Annotated[int, Query(ge=1, le=50, description="每页条数")]
+PageNum = Annotated[int, Query(ge=1, le=10000, description="页码，从 1 开始")]
 SearchOffset = Annotated[int, Query(ge=0, le=50000, description="检索目录起始位置")]
 Offset = Annotated[int, Query(ge=0, le=10000, description="跳过的条数")]
 
@@ -209,6 +214,75 @@ def ai_query(body: schemas.AIQueryRequest):
           summary="带引用的方剂解释：模型只依据后端材料生成，逐句校验通过后返回")
 def ai_explain(body: schemas.AIExplainRequest):
     return explain.explain(body.entity_id, body.build_id)
+
+
+@app.get("/api/v1/study/notes", response_model=schemas.StudyNotesPage, summary="分页查询学习笔记与标签统计")
+def study_notes(
+    entity_id: Annotated[str | None, Query(pattern=ENTITY_PATTERN, description="按主实体 ID 筛选")] = None,
+    tag: Annotated[Literal[vocab.STUDY_TAGS] | None, Query(description="按学习标签筛选")] = None,
+    q: Annotated[str, Query(max_length=100, description="按标题或正文关键字子串筛选")] = "",
+    page: PageNum = 1,
+    page_size: Limit = 20,
+    build_id: BuildID = None,
+):
+    return study.list_notes(entity_id, tag, q, page, page_size, build_id)
+
+
+@app.post("/api/v1/study/notes", status_code=201, response_model=schemas.StudySaveResult,
+          summary="新建学习笔记并尝试同步到知识图谱")
+def create_study_note(body: schemas.StudyNoteCreate):
+    return study.create_note(
+        build_id=body.build_id,
+        entity_id=body.entity_id,
+        related_entity_id=body.related_entity_id,
+        title=body.title,
+        tag=body.tag,
+        content=body.content,
+    )
+
+
+@app.put("/api/v1/study/notes/{note_id}", response_model=schemas.StudySaveResult,
+         summary="按乐观锁版本更新学习笔记并尝试同步到知识图谱")
+def update_study_note(note_id: NoteID, body: schemas.StudyNoteUpdate):
+    return study.update_note(
+        note_id,
+        build_id=body.build_id,
+        entity_id=body.entity_id,
+        related_entity_id=body.related_entity_id,
+        title=body.title,
+        tag=body.tag,
+        content=body.content,
+        version=body.version,
+    )
+
+
+@app.delete("/api/v1/study/notes/{note_id}", response_model=schemas.StudyDeleteResult,
+            summary="按乐观锁版本删除学习笔记并记录删除审计")
+def delete_study_note(
+    note_id: NoteID,
+    version: Annotated[int, Query(ge=1, description="笔记当前乐观锁版本号")],
+    build_id: RequiredBuildID,
+):
+    return study.delete_note(note_id, version, build_id)
+
+
+@app.get("/api/v1/study/audit", response_model=schemas.StudyAuditPage, summary="查询学习笔记审计记录")
+def study_audit(
+    note_id: Annotated[str | None, Query(pattern=vocab.NOTE_ID_PATTERN, description="可选笔记 UUID，仅看该笔记审计")] = None,
+    limit: Limit = 20,
+    build_id: BuildID = None,
+):
+    return study.list_audit(note_id, limit, build_id)
+
+
+@app.get("/api/v1/study/related", response_model=schemas.StudyRelatedPage,
+         summary="通过 Neo4j 一跳关系发现相邻实体的学习笔记")
+def study_related(
+    entity_id: Annotated[str, Query(pattern=ENTITY_PATTERN, description="当前实体 ID")],
+    limit: Limit = 20,
+    build_id: BuildID = None,
+):
+    return study.related_notes(entity_id, limit, build_id)
 
 
 # --- 生产托管（m7-spec §1）：构建产物存在时，同一进程提供页面与接口；否则与开发模式完全一致。 ---

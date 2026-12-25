@@ -194,6 +194,13 @@ function jumpTo(targetId: string, parentId?: string) {
             </button>
 
             <RouterLink
+              class="ghost-button"
+              :to="{ path: '/notes', query: { entity_id: data.id } }"
+            >
+              <span>记学习笔记</span>
+            </RouterLink>
+
+            <RouterLink
               v-if="relations.length"
               class="primary-button"
               :to="`/graph/${encodeURIComponent(data.id)}`"
